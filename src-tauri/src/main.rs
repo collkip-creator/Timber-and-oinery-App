@@ -50,9 +50,31 @@ fn resolve_data_dir(app: &tauri::AppHandle) -> PathBuf {
     fallback
 }
 
+fn resolve_node_executable() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(program_files) = std::env::var("ProgramFiles") {
+            let candidate = PathBuf::from(program_files).join("nodejs").join("node.exe");
+            if candidate.exists() {
+                return candidate;
+            }
+        }
+        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            let candidate = PathBuf::from(local_app_data)
+                .join("Programs")
+                .join("nodejs")
+                .join("node.exe");
+            if candidate.exists() {
+                return candidate;
+            }
+        }
+    }
+    PathBuf::from("node")
+}
+
 fn wait_for_backend(port: u16) {
     let addr = format!("127.0.0.1:{}", port);
-    for _ in 0..40 {
+    for _ in 0..64 {
         if TcpStream::connect(&addr).is_ok() {
             return;
         }
@@ -73,7 +95,8 @@ fn main() {
                     let backup_dir = data_dir.join("backups");
                     let _ = fs::create_dir_all(&backup_dir);
 
-                    let mut cmd = Command::new("node");
+                    let node_exe = resolve_node_executable();
+                    let mut cmd = Command::new(&node_exe);
                     cmd.arg(&server_entry)
                         .env("NODE_ENV", "production")
                         .env("PORT", "3000")

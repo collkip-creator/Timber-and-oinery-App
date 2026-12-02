@@ -68,9 +68,10 @@ const NAV_ITEMS: NavItem[] = [
 
 export default function App() {
   const [bootChecked, setBootChecked] = useState(false);
-  const [bootstrapped, setBootstrapped] = useState(true);
+  const [bootError, setBootError] = useState('');
+  const [bootstrapped, setBootstrapped] = useState(false);
   const [branding, setBranding] = useState<{ businessName: string; businessLogo: string }>({
-    businessName: 'Highland Timber & Joinery Ltd',
+    businessName: 'Timber & Joinery ERP',
     businessLogo: '',
   });
   const [user, setUser] = useState<AuthUser | null>(null);
@@ -78,34 +79,47 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<NavSectionId>('dashboard');
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
-  useEffect(() => {
-    apiFetch<{
-      bootstrapped: boolean;
-      branding?: { businessName: string; businessLogo: string };
-    }>('/api/auth/status')
-      .then((res) => {
+  const checkAuthStatus = async (retries = 8) => {
+    setBootError('');
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      try {
+        const res = await apiFetch<{
+          bootstrapped: boolean;
+          branding?: { businessName: string; businessLogo: string };
+        }>('/api/auth/status');
         setBootstrapped(res.bootstrapped);
         if (res.branding) {
           setBranding(res.branding);
         }
-      })
-      .catch(() => {
-        setBootstrapped(true);
-      })
-      .finally(() => setBootChecked(true));
+        setBootChecked(true);
+        return;
+      } catch (err) {
+        if (attempt < retries) {
+          await new Promise((resolve) => setTimeout(resolve, 400));
+        } else {
+          setBootError((err as Error).message || 'Unable to connect to local SQLite backend.');
+          setBootChecked(true);
+        }
+      }
+    }
+  };
+
+  useEffect(() => {
+    void checkAuthStatus();
   }, []);
 
   useEffect(() => {
-    const name = branding.businessName || 'Highland Timber & Joinery Ltd';
+    const name = branding.businessName || 'Timber & Joinery ERP';
     document.title = `${name} · Timber Inventory, Sales & Manufacturing`;
   }, [branding.businessName]);
 
   useEffect(() => {
     if (!user) return;
+    setBootstrapped(true);
     apiFetch<Record<string, string>>('/api/settings')
       .then((sett) => {
         setBranding({
-          businessName: sett.business_name || 'Highland Timber & Joinery Ltd',
+          businessName: sett.business_name || 'Timber & Joinery ERP',
           businessLogo: sett.business_logo || '',
         });
       })
@@ -122,7 +136,35 @@ export default function App() {
   if (!bootChecked) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center text-sm text-slate-500">
-        Initializing local SQLite workspace...
+        Starting local SQLite workspace...
+      </div>
+    );
+  }
+
+  if (bootError) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-6 text-center space-y-4">
+          <TreePine className="w-8 h-8 text-emerald-700 mx-auto" />
+          <div>
+            <h1 className="font-display text-lg font-semibold text-slate-900">
+              Local Desktop Service Not Ready
+            </h1>
+            <p className="text-sm text-slate-600 mt-1">
+              {bootError}. Ensure Node.js 22+ is installed on this Windows PC and retry connecting to the offline database.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setBootChecked(false);
+              void checkAuthStatus(4);
+            }}
+            className="w-full py-2.5 px-4 bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-medium rounded-lg cursor-pointer"
+          >
+            Retry Local Connection
+          </button>
+        </div>
       </div>
     );
   }
@@ -142,6 +184,7 @@ export default function App() {
     setUser(null);
     setLicenseStatus(null);
     setActiveTab('dashboard');
+    void checkAuthStatus(1);
   };
 
   return (

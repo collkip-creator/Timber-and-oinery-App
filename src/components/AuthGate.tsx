@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Lock, ShieldCheck, TreePine, UserCheck } from 'lucide-react';
 import { apiFetch, isSafeImageDataUrl, setAuthToken } from '../lib/api.ts';
 import type { AuthUser } from '../types/erp.ts';
@@ -14,27 +14,48 @@ interface AuthGateProps {
 
 export function AuthGate({ bootstrapped, branding, onAuthenticated }: AuthGateProps) {
   const [isBootstrapMode, setIsBootstrapMode] = useState(!bootstrapped);
-  const [username, setUsername] = useState(!bootstrapped ? 'admin' : '');
-  const [fullName, setFullName] = useState(!bootstrapped ? 'Yard Director' : '');
+  const [businessName, setBusinessName] = useState('');
+  const [businessLocation, setBusinessLocation] = useState('');
+  const [businessPhone, setBusinessPhone] = useState('');
+  const [username, setUsername] = useState('');
+  const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
+  useEffect(() => {
+    setIsBootstrapMode(!bootstrapped);
+  }, [bootstrapped]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    if (isBootstrapMode && password !== confirmPassword) {
-      setError('Passwords do not match.');
-      return;
+    if (isBootstrapMode) {
+      if (businessName.trim().length < 2) {
+        setError('Please enter your timber yard or business name.');
+        return;
+      }
+      if (password !== confirmPassword) {
+        setError('Passwords do not match.');
+        return;
+      }
     }
     setLoading(true);
     try {
       const endpoint = isBootstrapMode ? '/api/auth/bootstrap' : '/api/auth/login';
       const body = isBootstrapMode
-        ? { username, fullName, email, password }
-        : { username, password };
+        ? {
+            businessName: businessName.trim(),
+            businessLocation: businessLocation.trim(),
+            businessPhone: businessPhone.trim(),
+            username: username.trim(),
+            fullName: fullName.trim(),
+            email: email.trim(),
+            password,
+          }
+        : { username: username.trim(), password };
       const res = await apiFetch<{ token: string; user: AuthUser }>(endpoint, {
         method: 'POST',
         body: JSON.stringify(body),
@@ -51,23 +72,27 @@ export function AuthGate({ bootstrapped, branding, onAuthenticated }: AuthGatePr
     }
   };
 
+  const displayBrandName = isBootstrapMode
+    ? businessName.trim() || 'Timber & Joinery ERP'
+    : branding.businessName || 'Timber & Joinery ERP';
+
   return (
     <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
       <div className="w-full max-w-4xl grid grid-cols-1 lg:grid-cols-12 bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="lg:col-span-5 bg-slate-900 text-slate-100 p-8 flex flex-col justify-between">
           <div>
             <div className="flex items-center gap-3 text-emerald-400">
-              {isSafeImageDataUrl(branding.businessLogo) ? (
+              {!isBootstrapMode && isSafeImageDataUrl(branding.businessLogo) ? (
                 <img
                   src={branding.businessLogo}
-                  alt={branding.businessName}
+                  alt={displayBrandName}
                   className="w-9 h-9 object-contain rounded-lg bg-white p-1 shrink-0"
                 />
               ) : (
                 <TreePine className="w-6 h-6 shrink-0" />
               )}
               <span className="font-display text-lg font-semibold tracking-tight text-white">
-                {branding.businessName || 'Highland Timber & Joinery Ltd'}
+                {displayBrandName}
               </span>
             </div>
             <h1 className="font-display text-2xl font-semibold text-white mt-6 leading-snug">
@@ -89,8 +114,8 @@ export function AuthGate({ bootstrapped, branding, onAuthenticated }: AuthGatePr
               <span className="font-mono text-slate-200">Local SQLite WAL</span>
             </div>
             <div className="flex items-center justify-between">
-              <span>Costing Standard</span>
-              <span className="font-mono text-slate-200">FIFO / Weighted Avg</span>
+              <span>Operation Mode</span>
+              <span className="font-mono text-slate-200">100% Offline Desktop</span>
             </div>
           </div>
         </div>
@@ -98,15 +123,15 @@ export function AuthGate({ bootstrapped, branding, onAuthenticated }: AuthGatePr
         <div className="lg:col-span-7 p-8 lg:p-10">
           <div className="flex items-center gap-2 text-xs font-medium text-emerald-700">
             {isBootstrapMode ? <ShieldCheck className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
-            <span>{isBootstrapMode ? 'First-Run System Setup' : 'Authorized Staff Sign-In'}</span>
+            <span>{isBootstrapMode ? 'New Installation · Offline Registration' : 'Authorized Staff Sign-In'}</span>
           </div>
 
           <h2 className="font-display text-xl font-semibold text-slate-900 mt-1.5">
-            {isBootstrapMode ? 'Claim System Administrator Account' : 'Sign in to Yard Operations'}
+            {isBootstrapMode ? 'Register Your Business & Admin Account' : 'Sign in to Yard Operations'}
           </h2>
           <p className="text-sm text-slate-600 mt-1">
             {isBootstrapMode
-              ? 'Create the primary administrator credentials stored securely in the local SQLite database.'
+              ? 'First-time setup on this computer. Register your timber yard and administrator credentials locally—no prior online login is required.'
               : 'Enter your staff username or email and password to access your assigned workspace modules.'}
           </p>
 
@@ -118,29 +143,66 @@ export function AuthGate({ bootstrapped, branding, onAuthenticated }: AuthGatePr
 
           <form onSubmit={handleSubmit} className="mt-6 space-y-4">
             {isBootstrapMode && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Full Name</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Business / Timber Yard Name</label>
                   <input
                     type="text"
                     required
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    placeholder="e.g. Samuel Mwangi"
+                    value={businessName}
+                    onChange={(e) => setBusinessName(e.target.value)}
+                    placeholder="e.g. Nakuru Timber & Joinery Yard"
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Email (Optional)</label>
-                  <input
-                    type="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="director@highlandtimber.co.ke"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
-                  />
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Yard Location (Optional)</label>
+                    <input
+                      type="text"
+                      value={businessLocation}
+                      onChange={(e) => setBusinessLocation(e.target.value)}
+                      placeholder="e.g. Industrial Area, Nairobi"
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Business Phone (Optional)</label>
+                    <input
+                      type="text"
+                      value={businessPhone}
+                      onChange={(e) => setBusinessPhone(e.target.value)}
+                      placeholder="+254 700 000 000"
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                    />
+                  </div>
                 </div>
-              </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Administrator Full Name</label>
+                    <input
+                      type="text"
+                      required
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                      placeholder="e.g. Samuel Mwangi"
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Email (Optional)</label>
+                    <input
+                      type="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="owner@yourtimberyard.co.ke"
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                    />
+                  </div>
+                </div>
+              </>
             )}
 
             <div>
@@ -150,9 +212,10 @@ export function AuthGate({ bootstrapped, branding, onAuthenticated }: AuthGatePr
               <input
                 type="text"
                 required
+                autoComplete="username"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="admin"
+                placeholder={isBootstrapMode ? 'Choose a username (min. 3 characters)' : 'Enter username or email'}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
               />
             </div>
@@ -163,6 +226,7 @@ export function AuthGate({ bootstrapped, branding, onAuthenticated }: AuthGatePr
                 type="password"
                 required
                 minLength={6}
+                autoComplete={isBootstrapMode ? 'new-password' : 'current-password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Minimum 6 characters"
@@ -177,6 +241,7 @@ export function AuthGate({ bootstrapped, branding, onAuthenticated }: AuthGatePr
                   type="password"
                   required
                   minLength={6}
+                  autoComplete="new-password"
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
                   placeholder="Re-enter password"
@@ -193,9 +258,9 @@ export function AuthGate({ bootstrapped, branding, onAuthenticated }: AuthGatePr
               <UserCheck className="w-4 h-4" />
               <span>
                 {loading
-                  ? 'Verifying...'
+                  ? 'Creating Local Account...'
                   : isBootstrapMode
-                    ? 'Initialize System & Enter Workspace'
+                    ? 'Complete Registration & Start Workspace'
                     : 'Sign In'}
               </span>
             </button>

@@ -451,3 +451,33 @@ test('Test 10: App Owner-Controlled Ed25519 Licensing, Tamper Detection & Revoca
   db.close();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
+
+test('Test 11: Fresh Windows Installation Starts at Registration & Saves Business Branding', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'timber-erp-fresh-'));
+  const dbPath = path.join(tmpDir, 'fresh.db');
+  const db = openDatabase(dbPath);
+
+  // Fresh install must report bootstrapped=false so new Windows users register from scratch
+  const beforeReg = getAuthStatus(db);
+  assert.equal(beforeReg.bootstrapped, false);
+
+  const registered = bootstrapFirstAdmin(db, {
+    businessName: 'Eldoret Sawmills & Joinery Ltd',
+    businessLocation: 'Uganda Road, Eldoret',
+    businessPhone: '+254 711 222 333',
+    username: 'director1',
+    fullName: 'Jane Kiprop',
+    email: 'jane@eldoretsawmills.co.ke',
+    password: 'FreshPassword123',
+  });
+  assert.ok(registered.token);
+  assert.equal(registered.user.username, 'director1');
+  assert.equal(registered.user.roleName, 'Admin');
+
+  const afterReg = getAuthStatus(db);
+  assert.equal(afterReg.bootstrapped, true);
+  assert.equal(afterReg.branding.businessName, 'Eldoret Sawmills & Joinery Ltd');
+
+  db.close();
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});

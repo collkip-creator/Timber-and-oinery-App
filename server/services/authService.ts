@@ -152,12 +152,23 @@ export function getAuthStatus(db: DatabaseSync): {
 
 export function bootstrapFirstAdmin(
   db: DatabaseSync,
-  input: { username: string; fullName: string; email?: string; password: string }
+  input: {
+    username: string;
+    fullName: string;
+    email?: string;
+    password: string;
+    businessName?: string;
+    businessLocation?: string;
+    businessPhone?: string;
+  }
 ): { token: string; user: AuthUser } {
   const username = input.username.trim().toLowerCase();
   const fullName = input.fullName.trim();
   const email = (input.email ?? '').trim();
   const password = input.password;
+  const businessName = (input.businessName ?? '').trim();
+  const businessLocation = (input.businessLocation ?? '').trim();
+  const businessPhone = (input.businessPhone ?? '').trim();
 
   if (username.length < 3) throw new Error('Username must be at least 3 characters.');
   if (fullName.length < 2) throw new Error('Full name is required.');
@@ -174,17 +185,40 @@ export function bootstrapFirstAdmin(
   const now = nowNairobiISO();
   const passwordHash = hashPassword(password);
 
-  const info = db
-    .prepare(`
-      INSERT INTO users (username, full_name, email, role_id, password_hash, is_active, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, 1, ?, ?)
-    `)
-    .run(username, fullName, email, adminRole.id, passwordHash, now, now);
+  db.exec('BEGIN IMMEDIATE');
+  let userId = 0;
+  try {
+    const info = db
+      .prepare(`
+        INSERT INTO users (username, full_name, email, role_id, password_hash, is_active, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+      `)
+      .run(username, fullName, email, adminRole.id, passwordHash, now, now);
 
-  const userId = Number(info.lastInsertRowid);
+    userId = Number(info.lastInsertRowid);
+
+    const upsertSetting = db.prepare(`
+      INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+    `);
+    if (businessName) upsertSetting.run('business_name', businessName, now);
+    if (businessLocation) upsertSetting.run('business_location', businessLocation, now);
+    if (businessPhone) upsertSetting.run('business_phone', businessPhone, now);
+
+    db.exec('COMMIT');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // already rolled back
+    }
+    throw err;
+  }
+
   const user = loadUserWithPermissions(db, userId)!;
   logAudit(db, { id: user.id, username: user.username }, 'ADMIN_BOOTSTRAP', 'user', user.id, {
     role: 'Admin',
+    businessName: businessName || undefined,
   });
 
   const token = signToken({
