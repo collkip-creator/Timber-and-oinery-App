@@ -2,7 +2,7 @@
 name = "highland-timber-erp"
 version = "1.0.0"
 description = "Offline-First Timber Inventory, Sales and Manufacturing Management System"
-authors = ["Highland Timber & Joinery Ltd"]
+authors = ["Highland Timber and Joinery Ltd"]
 edition = "2021"
 
 [build-dependencies]
