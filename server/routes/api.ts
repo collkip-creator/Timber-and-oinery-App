@@ -15,6 +15,7 @@ import * as timber from '../services/timberService.ts';
 import * as mfg from '../services/manufacturingService.ts';
 import * as reports from '../services/reportsService.ts';
 import * as backups from '../services/backupService.ts';
+import * as licensing from '../services/licenseService.ts';
 import { nowNairobiISO } from '../utils/time.ts';
 
 export function createApiRouter() {
@@ -57,7 +58,7 @@ export function createApiRouter() {
   });
 
   // ---- Seed Demo Yard Data (Admin only) ----
-  router.post('/system/seed-demo', requireAuth, requirePermission('settings.manage'), (req: AuthenticatedRequest, res) => {
+  router.post('/system/seed-demo', requireAuth, licensing.requireActiveLicense, requirePermission('settings.manage'), (req: AuthenticatedRequest, res) => {
     try {
       const db = getDb();
       const result = seedDemoYardData(db, req.user!.id);
@@ -81,7 +82,7 @@ export function createApiRouter() {
     res.json(timber.listCatalogueData(getDb()));
   });
 
-  router.post('/catalogue/species', requireAuth, requirePermission('catalog.manage'), (req: AuthenticatedRequest, res) => {
+  router.post('/catalogue/species', requireAuth, licensing.requireActiveLicense, requirePermission('catalog.manage'), (req: AuthenticatedRequest, res) => {
     try {
       res.status(201).json(timber.createSpecies(getDb(), req.user!, req.body));
     } catch (err) {
@@ -89,7 +90,7 @@ export function createApiRouter() {
     }
   });
 
-  router.patch('/catalogue/species/:id/status', requireAuth, requirePermission('catalog.manage'), (req: AuthenticatedRequest, res) => {
+  router.patch('/catalogue/species/:id/status', requireAuth, licensing.requireActiveLicense, requirePermission('catalog.manage'), (req: AuthenticatedRequest, res) => {
     try {
       res.json(timber.toggleSpeciesStatus(getDb(), req.user!, Number(req.params.id), Boolean(req.body.isActive)));
     } catch (err) {
@@ -97,7 +98,7 @@ export function createApiRouter() {
     }
   });
 
-  router.post('/catalogue/dimensions', requireAuth, requirePermission('catalog.manage'), (req: AuthenticatedRequest, res) => {
+  router.post('/catalogue/dimensions', requireAuth, licensing.requireActiveLicense, requirePermission('catalog.manage'), (req: AuthenticatedRequest, res) => {
     try {
       res.status(201).json(timber.createDimension(getDb(), req.user!, req.body));
     } catch (err) {
@@ -105,7 +106,7 @@ export function createApiRouter() {
     }
   });
 
-  router.patch('/catalogue/dimensions/:id/status', requireAuth, requirePermission('catalog.manage'), (req: AuthenticatedRequest, res) => {
+  router.patch('/catalogue/dimensions/:id/status', requireAuth, licensing.requireActiveLicense, requirePermission('catalog.manage'), (req: AuthenticatedRequest, res) => {
     try {
       res.json(timber.toggleDimensionStatus(getDb(), req.user!, Number(req.params.id), Boolean(req.body.isActive)));
     } catch (err) {
@@ -113,7 +114,7 @@ export function createApiRouter() {
     }
   });
 
-  router.post('/catalogue/items', requireAuth, requirePermission('catalog.manage'), (req: AuthenticatedRequest, res) => {
+  router.post('/catalogue/items', requireAuth, licensing.requireActiveLicense, requirePermission('catalog.manage'), (req: AuthenticatedRequest, res) => {
     try {
       res.status(201).json(timber.upsertTimberCatalogueItem(getDb(), req.user!, req.body));
     } catch (err) {
@@ -121,7 +122,7 @@ export function createApiRouter() {
     }
   });
 
-  router.put('/catalogue/items/:id', requireAuth, requirePermission('catalog.manage'), (req: AuthenticatedRequest, res) => {
+  router.put('/catalogue/items/:id', requireAuth, licensing.requireActiveLicense, requirePermission('catalog.manage'), (req: AuthenticatedRequest, res) => {
     try {
       res.json(timber.upsertTimberCatalogueItem(getDb(), req.user!, { ...req.body, id: Number(req.params.id) }));
     } catch (err) {
@@ -134,7 +135,7 @@ export function createApiRouter() {
     res.json(timber.listSuppliers(getDb()));
   });
 
-  router.post('/suppliers', requireAuth, requirePermission('purchases.create'), (req: AuthenticatedRequest, res) => {
+  router.post('/suppliers', requireAuth, licensing.requireActiveLicense, requirePermission('purchases.create'), (req: AuthenticatedRequest, res) => {
     try {
       res.status(201).json(timber.upsertSupplier(getDb(), req.user!, req.body));
     } catch (err) {
@@ -142,7 +143,7 @@ export function createApiRouter() {
     }
   });
 
-  router.put('/suppliers/:id', requireAuth, requirePermission('purchases.create'), (req: AuthenticatedRequest, res) => {
+  router.put('/suppliers/:id', requireAuth, licensing.requireActiveLicense, requirePermission('purchases.create'), (req: AuthenticatedRequest, res) => {
     try {
       res.json(timber.upsertSupplier(getDb(), req.user!, { ...req.body, id: Number(req.params.id) }));
     } catch (err) {
@@ -150,7 +151,7 @@ export function createApiRouter() {
     }
   });
 
-  router.post('/suppliers/:id/payments', requireAuth, requirePermission('purchases.confirm'), (req: AuthenticatedRequest, res) => {
+  router.post('/suppliers/:id/payments', requireAuth, licensing.requireActiveLicense, requirePermission('purchases.confirm'), (req: AuthenticatedRequest, res) => {
     try {
       res.json(timber.recordSupplierPayment(getDb(), req.user!, Number(req.params.id), req.body));
     } catch (err) {
@@ -163,7 +164,7 @@ export function createApiRouter() {
     res.json(timber.listCustomers(getDb()));
   });
 
-  router.post('/customers', requireAuth, requirePermission('sales.timber'), (req: AuthenticatedRequest, res) => {
+  router.post('/customers', requireAuth, licensing.requireActiveLicense, requirePermission('sales.timber'), (req: AuthenticatedRequest, res) => {
     try {
       res.status(201).json(timber.upsertCustomer(getDb(), req.user!, req.body));
     } catch (err) {
@@ -171,7 +172,7 @@ export function createApiRouter() {
     }
   });
 
-  router.put('/customers/:id', requireAuth, requirePermission('sales.timber'), (req: AuthenticatedRequest, res) => {
+  router.put('/customers/:id', requireAuth, licensing.requireActiveLicense, requirePermission('sales.timber'), (req: AuthenticatedRequest, res) => {
     try {
       res.json(timber.upsertCustomer(getDb(), req.user!, { ...req.body, id: Number(req.params.id) }));
     } catch (err) {
@@ -179,7 +180,7 @@ export function createApiRouter() {
     }
   });
 
-  router.post('/customers/:id/payments', requireAuth, requirePermission('sales.timber'), (req: AuthenticatedRequest, res) => {
+  router.post('/customers/:id/payments', requireAuth, licensing.requireActiveLicense, requirePermission('sales.timber'), (req: AuthenticatedRequest, res) => {
     try {
       res.json(timber.recordCustomerPayment(getDb(), req.user!, Number(req.params.id), req.body));
     } catch (err) {
@@ -192,7 +193,7 @@ export function createApiRouter() {
     res.json(timber.listPurchases(getDb()));
   });
 
-  router.post('/purchases', requireAuth, requirePermission('purchases.create'), (req: AuthenticatedRequest, res) => {
+  router.post('/purchases', requireAuth, licensing.requireActiveLicense, requirePermission('purchases.create'), (req: AuthenticatedRequest, res) => {
     try {
       res.status(201).json(timber.createPurchase(getDb(), req.user!, req.body));
     } catch (err) {
@@ -200,7 +201,7 @@ export function createApiRouter() {
     }
   });
 
-  router.post('/purchases/:id/confirm', requireAuth, requirePermission('purchases.confirm'), (req: AuthenticatedRequest, res) => {
+  router.post('/purchases/:id/confirm', requireAuth, licensing.requireActiveLicense, requirePermission('purchases.confirm'), (req: AuthenticatedRequest, res) => {
     try {
       res.json(timber.confirmPurchase(getDb(), req.user!, Number(req.params.id)));
     } catch (err) {
@@ -215,7 +216,7 @@ export function createApiRouter() {
     res.json(timber.getRawInventorySummary(getDb(), { speciesId, dimensionId }));
   });
 
-  router.post('/inventory/raw/:lotId/adjust', requireAuth, requirePermission('inventory.adjust'), (req: AuthenticatedRequest, res) => {
+  router.post('/inventory/raw/:lotId/adjust', requireAuth, licensing.requireActiveLicense, requirePermission('inventory.adjust'), (req: AuthenticatedRequest, res) => {
     try {
       res.json(timber.adjustStockLot(getDb(), req.user!, Number(req.params.lotId), req.body));
     } catch (err) {
@@ -227,7 +228,7 @@ export function createApiRouter() {
     res.json(timber.listTimberConversions(getDb()));
   });
 
-  router.post('/inventory/convert', requireAuth, requirePermission('inventory.adjust'), (req: AuthenticatedRequest, res) => {
+  router.post('/inventory/convert', requireAuth, licensing.requireActiveLicense, requirePermission('inventory.adjust'), (req: AuthenticatedRequest, res) => {
     try {
       res.status(201).json(timber.convertTimberDimension(getDb(), req.user!, req.body));
     } catch (err) {
@@ -240,7 +241,7 @@ export function createApiRouter() {
     res.json(timber.listTimberSales(getDb()));
   });
 
-  router.post('/timber-sales', requireAuth, requirePermission('sales.timber'), (req: AuthenticatedRequest, res) => {
+  router.post('/timber-sales', requireAuth, licensing.requireActiveLicense, requirePermission('sales.timber'), (req: AuthenticatedRequest, res) => {
     try {
       res.status(201).json(timber.createTimberSale(getDb(), req.user!, req.body));
     } catch (err) {
@@ -254,7 +255,7 @@ export function createApiRouter() {
     res.json(timber.listOffcutsAndWastage(getDb(), status));
   });
 
-  router.post('/offcuts/:id/assess', requireAuth, requirePermission('offcuts.assess'), (req: AuthenticatedRequest, res) => {
+  router.post('/offcuts/:id/assess', requireAuth, licensing.requireActiveLicense, requirePermission('offcuts.assess'), (req: AuthenticatedRequest, res) => {
     try {
       res.json(timber.assessOffcut(getDb(), req.user!, Number(req.params.id), req.body));
     } catch (err) {
@@ -267,7 +268,7 @@ export function createApiRouter() {
     res.json(mfg.listProducts(getDb()));
   });
 
-  router.post('/products', requireAuth, requirePermission('bom.manage'), (req: AuthenticatedRequest, res) => {
+  router.post('/products', requireAuth, licensing.requireActiveLicense, requirePermission('bom.manage'), (req: AuthenticatedRequest, res) => {
     try {
       res.status(201).json(mfg.upsertProduct(getDb(), req.user!, req.body));
     } catch (err) {
@@ -275,7 +276,7 @@ export function createApiRouter() {
     }
   });
 
-  router.put('/products/:id', requireAuth, requirePermission('bom.manage'), (req: AuthenticatedRequest, res) => {
+  router.put('/products/:id', requireAuth, licensing.requireActiveLicense, requirePermission('bom.manage'), (req: AuthenticatedRequest, res) => {
     try {
       res.json(mfg.upsertProduct(getDb(), req.user!, { ...req.body, id: Number(req.params.id) }));
     } catch (err) {
@@ -288,7 +289,7 @@ export function createApiRouter() {
     res.json(mfg.listBoms(getDb(), productId));
   });
 
-  router.post('/boms', requireAuth, requirePermission('bom.manage'), (req: AuthenticatedRequest, res) => {
+  router.post('/boms', requireAuth, licensing.requireActiveLicense, requirePermission('bom.manage'), (req: AuthenticatedRequest, res) => {
     try {
       res.status(201).json(mfg.createBom(getDb(), req.user!, req.body));
     } catch (err) {
@@ -297,7 +298,7 @@ export function createApiRouter() {
   });
 
   // ---- Production Planning & Manufacturing ----
-  router.post('/manufacturing/plan', requireAuth, requirePermission('manufacturing.plan'), (req, res) => {
+  router.post('/manufacturing/plan', requireAuth, licensing.requireActiveLicense, requirePermission('manufacturing.plan'), (req, res) => {
     try {
       res.json(mfg.planProductionRun(getDb(), req.body));
     } catch (err) {
@@ -309,7 +310,7 @@ export function createApiRouter() {
     res.json(mfg.listProductionBatches(getDb()));
   });
 
-  router.post('/manufacturing/batches', requireAuth, requirePermission('manufacturing.execute'), (req: AuthenticatedRequest, res) => {
+  router.post('/manufacturing/batches', requireAuth, licensing.requireActiveLicense, requirePermission('manufacturing.execute'), (req: AuthenticatedRequest, res) => {
     try {
       res.status(201).json(mfg.createProductionBatch(getDb(), req.user!, req.body));
     } catch (err) {
@@ -317,7 +318,7 @@ export function createApiRouter() {
     }
   });
 
-  router.post('/manufacturing/batches/:id/complete', requireAuth, requirePermission('manufacturing.execute'), (req: AuthenticatedRequest, res) => {
+  router.post('/manufacturing/batches/:id/complete', requireAuth, licensing.requireActiveLicense, requirePermission('manufacturing.execute'), (req: AuthenticatedRequest, res) => {
     try {
       res.json(mfg.completeProductionBatch(getDb(), req.user!, Number(req.params.id), req.body));
     } catch (err) {
@@ -334,7 +335,7 @@ export function createApiRouter() {
     res.json(mfg.listProductSales(getDb()));
   });
 
-  router.post('/product-sales', requireAuth, requirePermission('sales.product'), (req: AuthenticatedRequest, res) => {
+  router.post('/product-sales', requireAuth, licensing.requireActiveLicense, requirePermission('sales.product'), (req: AuthenticatedRequest, res) => {
     try {
       res.status(201).json(mfg.createProductSale(getDb(), req.user!, req.body));
     } catch (err) {
@@ -385,9 +386,13 @@ export function createApiRouter() {
     res.json({ users, roles });
   });
 
-  router.post('/users', requireAuth, requirePermission('users.manage'), (req: AuthenticatedRequest, res) => {
+  router.post('/users', requireAuth, licensing.requireActiveLicense, requirePermission('users.manage'), (req: AuthenticatedRequest, res) => {
     try {
       const db = getDb();
+      const lic = licensing.getLicenseStatus(db);
+      if (lic.activeUsers >= lic.maxUsers) {
+        throw new Error(`Licensed user seat limit reached (${lic.activeUsers}/${lic.maxUsers}). Request an upgrade from the App Owner.`);
+      }
       const { username, fullName, email, roleId, password } = req.body;
       if (!username || String(username).trim().length < 3) throw new Error('Username must be at least 3 characters.');
       if (!fullName || String(fullName).trim().length < 2) throw new Error('Full name is required.');
@@ -416,12 +421,21 @@ export function createApiRouter() {
     }
   });
 
-  router.patch('/users/:id', requireAuth, requirePermission('users.manage'), (req: AuthenticatedRequest, res) => {
+  router.patch('/users/:id', requireAuth, licensing.requireActiveLicense, requirePermission('users.manage'), (req: AuthenticatedRequest, res) => {
     try {
       const db = getDb();
       const targetId = Number(req.params.id);
       if (targetId === req.user!.id && req.body.isActive === false) {
         throw new Error('You cannot deactivate your own active session account.');
+      }
+      if (req.body.isActive === true) {
+        const current = db.prepare('SELECT is_active FROM users WHERE id = ?').get(targetId) as { is_active: number } | undefined;
+        if (current && current.is_active !== 1) {
+          const lic = licensing.getLicenseStatus(db);
+          if (lic.activeUsers >= lic.maxUsers) {
+            throw new Error(`Licensed user seat limit reached (${lic.activeUsers}/${lic.maxUsers}). Request an upgrade from the App Owner.`);
+          }
+        }
       }
       const now = nowNairobiISO();
       if (typeof req.body.roleId === 'number') {
@@ -568,6 +582,93 @@ export function createApiRouter() {
       }
     }
   );
+
+  // ---- Software Licensing & App Owner Control ----
+  router.get('/license/status', requireAuth, (_req, res) => {
+    const db = getDb();
+    res.json({
+      ...licensing.getLicenseStatus(db),
+      ownerControl: licensing.getOwnerControlStatus(db),
+    });
+  });
+
+  router.post('/license/activate', requireAuth, requirePermission('settings.manage'), (req: AuthenticatedRequest, res) => {
+    try {
+      const db = getDb();
+      const status = licensing.activateLicenseKey(db, req.user!, String(req.body.licenseKey || ''));
+      res.json({
+        ...status,
+        ownerControl: licensing.getOwnerControlStatus(db),
+      });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  router.get('/owner/status', requireAuth, (_req, res) => {
+    res.json(licensing.getOwnerControlStatus(getDb()));
+  });
+
+  router.post('/owner/claim', requireAuth, (req: AuthenticatedRequest, res) => {
+    try {
+      res.status(201).json(licensing.claimOwnerAuthority(getDb(), req.user!, req.body));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  router.post('/owner/login', requireAuth, (req: AuthenticatedRequest, res) => {
+    try {
+      res.json(licensing.loginOwner(getDb(), req.user!, req.body));
+    } catch (err) {
+      res.status(401).json({ error: (err as Error).message });
+    }
+  });
+
+  router.post('/owner/logout', requireAuth, (req, res) => {
+    const header = req.headers['x-owner-authorization'];
+    const rawHeader = Array.isArray(header) ? header[0] : header;
+    if (rawHeader && rawHeader.startsWith('Bearer ')) {
+      licensing.logoutOwnerSession(rawHeader.slice('Bearer '.length).trim());
+    }
+    res.json({ ok: true });
+  });
+
+  router.get('/owner/licenses', requireAuth, licensing.requireOwnerAuth, (_req, res) => {
+    const db = getDb();
+    res.json({
+      issuedLicenses: licensing.listIssuedLicenses(db),
+      licenseStatus: licensing.getLicenseStatus(db),
+      ownerControl: licensing.getOwnerControlStatus(db),
+    });
+  });
+
+  router.post('/owner/licenses/issue', requireAuth, licensing.requireOwnerAuth, (req: licensing.OwnerAuthenticatedRequest, res) => {
+    try {
+      const result = licensing.issueOwnerLicense(getDb(), req.ownerSession!, req.user!, req.body);
+      res.status(201).json(result);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  router.post('/owner/licenses/:licenseId/revoke', requireAuth, licensing.requireOwnerAuth, (req: licensing.OwnerAuthenticatedRequest, res) => {
+    try {
+      const result = licensing.revokeOwnerLicense(getDb(), req.user!, String(req.params.licenseId), req.body?.reason);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  router.post('/owner/installation/suspend', requireAuth, licensing.requireOwnerAuth, (req: licensing.OwnerAuthenticatedRequest, res) => {
+    try {
+      const status = licensing.setInstallationSuspension(getDb(), req.user!, req.body);
+      res.json(status);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
 
   return router;
 }

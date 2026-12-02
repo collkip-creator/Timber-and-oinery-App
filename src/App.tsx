@@ -22,8 +22,8 @@ import {
   X,
 } from 'lucide-react';
 import { AuthGate } from './components/AuthGate.tsx';
-import { apiFetch, isSafeImageDataUrl, setAuthToken } from './lib/api.ts';
-import type { AuthUser, NavSectionId } from './types/erp.ts';
+import { apiFetch, isSafeImageDataUrl, setAuthToken, setOwnerToken } from './lib/api.ts';
+import type { AuthUser, LicenseStatusSummary, NavSectionId } from './types/erp.ts';
 import { DashboardView } from './views/DashboardView.tsx';
 import { TimberCatalogueView } from './views/TimberCatalogueView.tsx';
 import { PartiesView } from './views/PartiesView.tsx';
@@ -74,6 +74,7 @@ export default function App() {
     businessLogo: '',
   });
   const [user, setUser] = useState<AuthUser | null>(null);
+  const [licenseStatus, setLicenseStatus] = useState<LicenseStatusSummary | null>(null);
   const [activeTab, setActiveTab] = useState<NavSectionId>('dashboard');
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
@@ -111,6 +112,11 @@ export default function App() {
       .catch(() => {
         // Keep existing branding if settings fetch fails
       });
+    apiFetch<LicenseStatusSummary>('/api/license/status')
+      .then((lic) => setLicenseStatus(lic))
+      .catch(() => {
+        // Ignore if unreachable
+      });
   }, [user]);
 
   if (!bootChecked) {
@@ -132,7 +138,9 @@ export default function App() {
 
   const handleSignOut = () => {
     setAuthToken(null);
+    setOwnerToken(null);
     setUser(null);
+    setLicenseStatus(null);
     setActiveTab('dashboard');
   };
 
@@ -259,6 +267,22 @@ export default function App() {
               </span>
             </div>
             <span className="hidden xl:inline font-mono text-slate-500">KES · Africa/Nairobi · SQLite Local</span>
+            {licenseStatus && (
+              <button
+                type="button"
+                onClick={() => hasPerm('settings.manage') && setActiveTab('settings')}
+                className={`hidden sm:inline font-mono text-xs whitespace-nowrap ${
+                  hasPerm('settings.manage') ? 'cursor-pointer hover:underline' : 'cursor-default'
+                } ${licenseStatus.isOperational ? 'text-emerald-700' : 'text-red-700 font-semibold'}`}
+                title={`Installation ${licenseStatus.installationId}`}
+              >
+                {licenseStatus.status === 'ACTIVE'
+                  ? `Licence: ${licenseStatus.plan}`
+                  : licenseStatus.status === 'TRIAL'
+                    ? `Trial: ${licenseStatus.daysRemaining ?? 0}d left`
+                    : `Licence ${licenseStatus.status}`}
+              </button>
+            )}
             {hasPerm('sales.timber') && activeTab !== 'timber-sales' && (
               <button
                 onClick={() => setActiveTab('timber-sales')}
@@ -271,6 +295,28 @@ export default function App() {
         </header>
 
         <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto">
+          {licenseStatus && !licenseStatus.isOperational && (
+            <div className="no-print mb-5 p-4 bg-red-50 border border-red-200 rounded-xl flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs text-red-900">
+                <div className="font-semibold text-sm">
+                  Operations Locked · Licence {licenseStatus.status}
+                </div>
+                <div className="mt-0.5">
+                  {licenseStatus.reason || 'An active licence key from the App Owner is required to record transactions.'}{' '}
+                  <span className="font-mono">({licenseStatus.installationId})</span>
+                </div>
+              </div>
+              {hasPerm('settings.manage') && activeTab !== 'settings' && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('settings')}
+                  className="px-3.5 py-2 bg-red-700 hover:bg-red-800 text-white text-xs font-medium rounded-lg cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  Open Licence Activation
+                </button>
+              )}
+            </div>
+          )}
           {activeTab === 'dashboard' && (
             <DashboardView onNavigate={setActiveTab} canManageSettings={hasPerm('settings.manage')} />
           )}
@@ -316,7 +362,11 @@ export default function App() {
           {activeTab === 'reports' && <LedgerAndReportsView mode="reports" />}
           {activeTab === 'users' && <AdminAndSettingsView mode="users" />}
           {activeTab === 'settings' && (
-            <AdminAndSettingsView mode="settings" onBrandingUpdated={setBranding} />
+            <AdminAndSettingsView
+              mode="settings"
+              onBrandingUpdated={setBranding}
+              onLicenseUpdated={setLicenseStatus}
+            />
           )}
         </main>
       </div>

@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "tsx server.ts",
     "build": "vite build && esbuild server.ts --bundle --platform=node --format=esm --outfile=dist/server.mjs --packages=external",
+    "build:win-bundle": "npm run build && node scripts/build-windows-bundle.mjs",
     "start": "NODE_ENV=production node dist/server.mjs",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",

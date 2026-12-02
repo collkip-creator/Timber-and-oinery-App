@@ -8,6 +8,7 @@ import { bootstrapFirstAdmin, getAuthStatus } from '../server/services/authServi
 import * as timber from '../server/services/timberService.ts';
 import * as mfg from '../server/services/manufacturingService.ts';
 import * as reports from '../server/services/reportsService.ts';
+import * as licensing from '../server/services/licenseService.ts';
 
 function setupIsolatedDb() {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'timber-erp-test-'));
@@ -367,6 +368,86 @@ test('Test 9: Business Name & Optional Logo Branding Persistence', () => {
   assert.equal(updatedStatus.branding.businessName, 'Rift Valley Timber Yard');
   assert.equal(updatedStatus.branding.businessLogo, samplePng);
 
+  db.close();
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('Test 10: App Owner-Controlled Ed25519 Licensing, Tamper Detection & Revocation', () => {
+  const { db, tmpDir, actor } = setupIsolatedDb();
+
+  // 1. Fresh DB starts in 14-day evaluation trial
+  const trialStatus = licensing.getLicenseStatus(db);
+  assert.equal(trialStatus.status, 'TRIAL');
+  assert.equal(trialStatus.isOperational, true);
+  assert.equal(trialStatus.daysRemaining, 14);
+  assert.ok(trialStatus.installationId.startsWith('HTJ-'));
+
+  // 2. App Owner claims authority (private key encrypted at rest with scrypt + AES-256-GCM)
+  const claimRes = licensing.claimOwnerAuthority(db, actor, {
+    ownerEmail: 'owner@buildersbench.co.ke',
+    passcode: 'OwnerSecretMaster99!',
+  });
+  assert.ok(claimRes.ownerToken);
+  assert.ok(claimRes.publicKeyPem.includes('BEGIN PUBLIC KEY'));
+
+  // Wrong owner passcode rejected
+  assert.throws(() => licensing.loginOwner(db, actor, { passcode: 'WrongPasscode' }));
+
+  // Valid owner login unlocks in-memory session
+  const loginRes = licensing.loginOwner(db, actor, { passcode: 'OwnerSecretMaster99!' });
+  const ownerSession = licensing.getOwnerSession(loginRes.ownerToken);
+  assert.ok(ownerSession);
+
+  // 3. Issue a key for another installation -> rejected when activating on this installation
+  const foreignIssue = licensing.issueOwnerLicense(db, ownerSession!, actor, {
+    installationId: 'HTJ-0000-0000-0000',
+    licenseeName: 'Other Yard',
+    plan: 'STANDARD',
+    maxUsers: 5,
+    applyImmediately: false,
+  });
+  assert.throws(() => licensing.activateLicenseKey(db, actor, foreignIssue.licenseKey), /Installation ID/);
+
+  // 4. Issue valid PRO_YARD key for this installation
+  const issued = licensing.issueOwnerLicense(db, ownerSession!, actor, {
+    installationId: trialStatus.installationId,
+    licenseeName: 'The Builders Bench',
+    plan: 'PRO_YARD',
+    maxUsers: 8,
+    expiresAt: '2099-12-31',
+    applyImmediately: false,
+  });
+
+  // Tampered key must fail Ed25519 signature verification
+  const tamperedKey = issued.licenseKey.slice(0, -4) + 'AAAA';
+  assert.throws(() => licensing.activateLicenseKey(db, actor, tamperedKey), /signature verification failed/i);
+
+  // Activate genuine key
+  const active = licensing.activateLicenseKey(db, actor, issued.licenseKey);
+  assert.equal(active.status, 'ACTIVE');
+  assert.equal(active.isOperational, true);
+  assert.equal(active.plan, 'PRO_YARD');
+  assert.equal(active.maxUsers, 8);
+  assert.equal(active.licenseeName, 'The Builders Bench');
+
+  // 5. App Owner suspension & reinstatement
+  const suspended = licensing.setInstallationSuspension(db, actor, {
+    suspended: true,
+    reason: 'Subscription payment overdue',
+  });
+  assert.equal(suspended.status, 'SUSPENDED');
+  assert.equal(suspended.isOperational, false);
+
+  const reinstated = licensing.setInstallationSuspension(db, actor, { suspended: false });
+  assert.equal(reinstated.status, 'ACTIVE');
+  assert.equal(reinstated.isOperational, true);
+
+  // 6. Revoking the active licence immediately locks the installation and blocks re-activation
+  const rev = licensing.revokeOwnerLicense(db, actor, issued.licenseKey ? active.licenseId : '', 'Contract cancelled');
+  assert.equal(rev.licenseStatus.isOperational, false);
+  assert.throws(() => licensing.activateLicenseKey(db, actor, issued.licenseKey), /revoked/i);
+
+  licensing.logoutOwnerSession(loginRes.ownerToken);
   db.close();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });

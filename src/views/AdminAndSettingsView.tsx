@@ -1,19 +1,27 @@
 import React, { useEffect, useState } from 'react';
-import { Database, Download, ImagePlus, RotateCcw, Shield, Trash2, Upload } from 'lucide-react';
-import { apiFetch, getAuthToken, isSafeImageDataUrl } from '../lib/api.ts';
+import { Check, Copy, Database, Download, ImagePlus, KeyRound, RotateCcw, Shield, Trash2, Upload } from 'lucide-react';
+import { apiFetch, getAuthToken, isSafeImageDataUrl, resolveApiUrl } from '../lib/api.ts';
+import { OwnerLicenseConsoleModal } from '../components/OwnerLicenseConsoleModal.tsx';
+import type { LicenseStatusSummary } from '../types/erp.ts';
 
 export function AdminAndSettingsView({
   mode,
   onBrandingUpdated,
+  onLicenseUpdated,
 }: {
   mode: 'users' | 'settings';
   onBrandingUpdated?: (branding: { businessName: string; businessLogo: string }) => void;
+  onLicenseUpdated?: (status: LicenseStatusSummary) => void;
 }) {
   const [users, setUsers] = useState<Array<Record<string, unknown>>>([]);
   const [roles, setRoles] = useState<Array<{ id: number; name: string; description: string }>>([]);
   const [auditLogs, setAuditLogs] = useState<Array<Record<string, unknown>>>([]);
   const [settings, setSettings] = useState<Record<string, string>>({});
   const [backups, setBackups] = useState<Array<{ filename: string; sizeBytes: number; modifiedAt: string }>>([]);
+  const [licenseStatus, setLicenseStatus] = useState<LicenseStatusSummary | null>(null);
+  const [licenseKeyInput, setLicenseKeyInput] = useState('');
+  const [ownerModalOpen, setOwnerModalOpen] = useState(false);
+  const [copiedInstId, setCopiedInstId] = useState(false);
 
   const [newUser, setNewUser] = useState({ username: '', fullName: '', email: '', roleId: '', password: '' });
   const [error, setError] = useState('');
@@ -38,18 +46,52 @@ export function AdminAndSettingsView({
 
   const loadSettings = async () => {
     try {
-      const [sett, bkpList] = await Promise.all([
+      const [sett, bkpList, lic] = await Promise.all([
         apiFetch<Record<string, string>>('/api/settings'),
         apiFetch<Array<{ filename: string; sizeBytes: number; modifiedAt: string }>>('/api/backups').catch(() => []),
+        apiFetch<LicenseStatusSummary>('/api/license/status').catch(() => null),
       ]);
       setSettings(sett);
       setBackups(bkpList);
+      if (lic) {
+        setLicenseStatus(lic);
+        onLicenseUpdated?.(lic);
+      }
       onBrandingUpdated?.({
         businessName: sett.business_name || 'Highland Timber & Joinery Ltd',
         businessLogo: sett.business_logo || '',
       });
     } catch (err) {
       setError((err as Error).message);
+    }
+  };
+
+  const handleActivateLicense = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setSuccess('');
+    try {
+      const updated = await apiFetch<LicenseStatusSummary>('/api/license/activate', {
+        method: 'POST',
+        body: JSON.stringify({ licenseKey: licenseKeyInput }),
+      });
+      setLicenseStatus(updated);
+      setLicenseKeyInput('');
+      onLicenseUpdated?.(updated);
+      setSuccess(`Licence ${updated.licenseId} activated (${updated.plan}, max ${updated.maxUsers} users).`);
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const handleCopyInstId = async () => {
+    if (!licenseStatus?.installationId) return;
+    try {
+      await navigator.clipboard.writeText(licenseStatus.installationId);
+      setCopiedInstId(true);
+      setTimeout(() => setCopiedInstId(false), 1800);
+    } catch {
+      // ignore clipboard restriction
     }
   };
 
@@ -185,7 +227,7 @@ export function AdminAndSettingsView({
 
   const handleDownloadBackup = async (filename: string) => {
     const token = getAuthToken();
-    const res = await fetch(`/api/backups/${encodeURIComponent(filename)}/download`, {
+    const res = await fetch(resolveApiUrl(`/api/backups/${encodeURIComponent(filename)}/download`), {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     if (!res.ok) return;
@@ -543,6 +585,119 @@ export function AdminAndSettingsView({
           </div>
         </div>
       </div>
+
+      {/* Software Licensing & App Owner Control */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+          <div>
+            <h3 className="font-display text-base font-semibold text-slate-900 flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-emerald-700" />
+              <span>Software Licensing &amp; App Owner Control</span>
+            </h3>
+            <p className="text-xs text-slate-500">
+              Offline cryptographic licence verification controlled exclusively by the App Owner.
+            </p>
+          </div>
+          {licenseStatus?.ownerControl?.canIssueLicenses !== false && (
+            <button
+              type="button"
+              onClick={() => setOwnerModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium rounded-lg cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Shield className="w-3.5 h-3.5" />
+              <span>App Owner Licence Console</span>
+            </button>
+          )}
+        </div>
+
+        {licenseStatus && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            <div className="lg:col-span-6 grid grid-cols-2 sm:grid-cols-3 gap-4 text-xs">
+              <div>
+                <div className="text-slate-500">Licence Status</div>
+                <div
+                  className={`font-mono font-semibold text-sm mt-0.5 ${
+                    licenseStatus.isOperational ? 'text-emerald-700' : 'text-red-700'
+                  }`}
+                >
+                  {licenseStatus.status}
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-500">Plan &amp; Seats</div>
+                <div className="font-mono tabular-nums font-semibold text-slate-900 text-sm mt-0.5">
+                  {licenseStatus.plan} · {licenseStatus.activeUsers}/{licenseStatus.maxUsers} users
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-500">Validity</div>
+                <div className="font-mono tabular-nums font-semibold text-slate-900 text-sm mt-0.5">
+                  {licenseStatus.status === 'TRIAL'
+                    ? `${licenseStatus.daysRemaining ?? 0} days left`
+                    : licenseStatus.expiresAt
+                      ? `${licenseStatus.expiresAt}`
+                      : licenseStatus.hasSignedKey
+                        ? 'Perpetual'
+                        : 'Expired'}
+                </div>
+              </div>
+              <div className="col-span-2 sm:col-span-3">
+                <div className="text-slate-500 mb-1">Installation ID (share with App Owner for key issuance)</div>
+                <div className="flex items-center gap-2">
+                  <code className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded font-mono text-xs text-slate-900">
+                    {licenseStatus.installationId}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={handleCopyInstId}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-slate-300 hover:bg-slate-50 rounded text-xs text-slate-700 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    {copiedInstId ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedInstId ? 'Copied' : 'Copy ID'}</span>
+                  </button>
+                </div>
+              </div>
+              {licenseStatus.reason && (
+                <div className="col-span-2 sm:col-span-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg p-2.5">
+                  {licenseStatus.reason}
+                </div>
+              )}
+            </div>
+
+            <form onSubmit={handleActivateLicense} className="lg:col-span-6 space-y-2.5">
+              <label className="block text-xs font-medium text-slate-700">
+                Activate or Renew Signed Licence Key (issued by App Owner)
+              </label>
+              <textarea
+                rows={3}
+                required
+                value={licenseKeyInput}
+                onChange={(e) => setLicenseKeyInput(e.target.value)}
+                placeholder="Paste HTJ1.... signed licence key here"
+                className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+              />
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-medium rounded-lg cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  Activate Licence Key
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+      </div>
+
+      <OwnerLicenseConsoleModal
+        open={ownerModalOpen}
+        licenseStatus={licenseStatus}
+        businessName={settings.business_name || ''}
+        onClose={() => setOwnerModalOpen(false)}
+        onLicenseChanged={() => {
+          void loadSettings();
+        }}
+      />
     </div>
   );
 }

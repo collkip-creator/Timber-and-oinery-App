@@ -11,6 +11,9 @@ export function resolveDbPath(customPath?: string): string {
   if (process.env.DB_PATH && process.env.DB_PATH.trim() !== '') {
     return path.resolve(process.env.DB_PATH.trim());
   }
+  if (process.env.DATA_DIR && process.env.DATA_DIR.trim() !== '') {
+    return path.resolve(process.env.DATA_DIR.trim(), 'timber_erp.db');
+  }
   return path.resolve(process.cwd(), 'data', 'timber_erp.db');
 }
 
@@ -569,6 +572,50 @@ export function initSchema(db: DatabaseSync): void {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS owner_licensing (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      owner_email TEXT NOT NULL DEFAULT '',
+      owner_passcode_hash TEXT NOT NULL DEFAULT '',
+      public_key_pem TEXT NOT NULL DEFAULT '',
+      encrypted_private_key TEXT NOT NULL DEFAULT '',
+      claimed_at TEXT,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS license_state (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      installation_id TEXT NOT NULL UNIQUE,
+      trial_started_at TEXT NOT NULL,
+      trial_days INTEGER NOT NULL DEFAULT 14 CHECK (trial_days >= 0),
+      license_key TEXT NOT NULL DEFAULT '',
+      license_id TEXT NOT NULL DEFAULT '',
+      licensee_name TEXT NOT NULL DEFAULT '',
+      plan TEXT NOT NULL DEFAULT 'TRIAL',
+      max_users INTEGER NOT NULL DEFAULT 5 CHECK (max_users > 0),
+      issued_at TEXT,
+      expires_at TEXT,
+      is_suspended INTEGER NOT NULL DEFAULT 0 CHECK (is_suspended IN (0, 1)),
+      suspension_reason TEXT NOT NULL DEFAULT '',
+      activated_by INTEGER REFERENCES users(id),
+      activated_at TEXT,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS issued_licenses (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      license_id TEXT NOT NULL UNIQUE,
+      installation_id TEXT NOT NULL,
+      licensee_name TEXT NOT NULL,
+      plan TEXT NOT NULL,
+      max_users INTEGER NOT NULL CHECK (max_users > 0),
+      issued_at TEXT NOT NULL,
+      expires_at TEXT,
+      license_key TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'REVOKED')),
+      notes TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_lots_species_dim_status ON raw_timber_stock_lots(species_id, dimension_id, status, received_date);
     CREATE INDEX IF NOT EXISTS idx_offcuts_status_species_dim ON offcut_inventory(status, species_id, dimension_id);
     CREATE INDEX IF NOT EXISTS idx_movements_created ON inventory_movements(created_at);
@@ -578,6 +625,7 @@ export function initSchema(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_finished_goods_product ON finished_goods_inventory(product_id, quantity_remaining);
     CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at);
     CREATE INDEX IF NOT EXISTS idx_conversions_created ON timber_conversions(created_at);
+    CREATE INDEX IF NOT EXISTS idx_issued_licenses_created ON issued_licenses(created_at);
   `);
 }
 

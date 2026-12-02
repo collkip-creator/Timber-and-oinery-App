@@ -232,3 +232,61 @@ export type NavSectionId =
   | 'reports'
   | 'users'
   | 'settings';
+
+export type LicensePlan = 'TRIAL' | 'STANDARD' | 'PRO_YARD' | 'ENTERPRISE';
+
+export type LicenseStatusCode =
+  | 'ACTIVE'
+  | 'TRIAL'
+  | 'TRIAL_EXPIRED'
+  | 'EXPIRED'
+  | 'SUSPENDED'
+  | 'REVOKED'
+  | 'INVALID';
+
+export interface OwnerControlStatus {
+  ownerClaimed: boolean;
+  envKeyConfigured: boolean;
+  envPrivateKeyConfigured: boolean;
+  canIssueLicenses: boolean;
+  ownerEmail: string;
+  publicKeyPem: string;
+}
+
+export interface LicenseStatusSummary {
+  installationId: string;
+  status: LicenseStatusCode;
+  isOperational: boolean;
+  reason: string;
+  plan: LicensePlan;
+  licenseId: string;
+  licenseeName: string;
+  maxUsers: number;
+  activeUsers: number;
+  issuedAt: string | null;
+  expiresAt: string | null;
+  daysRemaining: number | null;
+  trialStartedAt: string;
+  trialDays: number;
+  isSuspended: boolean;
+  suspensionReason: string;
+  activatedAt: string | null;
+  hasSignedKey: boolean;
+  ownerControl?: OwnerControlStatus;
+}
+
+export interface IssuedLicenseRecord {
+  id: number;
+  license_id: string;
+  installation_id: string;
+  licensee_name: string;
+  plan: LicensePlan;
+  max_users: number;
+  issued_at: string;
+  expires_at: string | null;
+  license_key: string;
+  status: 'ACTIVE' | 'REVOKED';
+  notes: string;
+  created_at: string;
+}
+

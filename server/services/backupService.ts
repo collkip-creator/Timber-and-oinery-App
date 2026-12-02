@@ -5,11 +5,21 @@ import { getActiveDbPath, getDb, resetActiveDb } from '../db/database.ts';
 import { logAudit, type AuthUser } from './authService.ts';
 import { nowNairobiISO, todayNairobi } from '../utils/time.ts';
 
-const BACKUP_DIR = path.resolve(process.cwd(), 'data', 'backups');
+function getBackupDir(): string {
+  if (process.env.BACKUP_DIR && process.env.BACKUP_DIR.trim() !== '') {
+    return path.resolve(process.env.BACKUP_DIR.trim());
+  }
+  const dbPath = getActiveDbPath();
+  if (dbPath && dbPath !== ':memory:') {
+    return path.resolve(path.dirname(dbPath), 'backups');
+  }
+  return path.resolve(process.cwd(), 'data', 'backups');
+}
 
 export function ensureBackupDir(): string {
-  fs.mkdirSync(BACKUP_DIR, { recursive: true });
-  return BACKUP_DIR;
+  const dir = getBackupDir();
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
 }
 
 export async function createLocalBackup(label = 'manual', actor?: AuthUser): Promise<{
@@ -17,12 +27,12 @@ export async function createLocalBackup(label = 'manual', actor?: AuthUser): Pro
   sizeBytes: number;
   createdAt: string;
 }> {
-  ensureBackupDir();
+  const backupDir = ensureBackupDir();
   const db = getDb();
   const stamp = nowNairobiISO().replace(/[: +]/g, '-').replace(/--+/g, '-');
   const safeLabel = label.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32) || 'manual';
   const filename = `timber_erp_${stamp}_${safeLabel}.db`;
-  const destPath = path.join(BACKUP_DIR, filename);
+  const destPath = path.join(backupDir, filename);
 
   await backup(db, destPath);
   const stat = fs.statSync(destPath);
@@ -49,12 +59,12 @@ export function listLocalBackups(): Array<{
   sizeBytes: number;
   modifiedAt: string;
 }> {
-  ensureBackupDir();
-  const entries = fs.readdirSync(BACKUP_DIR);
+  const backupDir = ensureBackupDir();
+  const entries = fs.readdirSync(backupDir);
   return entries
     .filter((f) => f.endsWith('.db'))
     .map((filename) => {
-      const full = path.join(BACKUP_DIR, filename);
+      const full = path.join(backupDir, filename);
       const stat = fs.statSync(full);
       return {
         filename,
@@ -111,8 +121,8 @@ export function restoreFromBackupFile(sourcePath: string, actor?: AuthUser): voi
 
   const targetPath = getActiveDbPath();
   // Create a safety pre-restore snapshot first
-  ensureBackupDir();
-  const safetyPath = path.join(BACKUP_DIR, `pre_restore_${todayNairobi()}_${Date.now()}.db`);
+  const backupDir = ensureBackupDir();
+  const safetyPath = path.join(backupDir, `pre_restore_${todayNairobi()}_${Date.now()}.db`);
   if (fs.existsSync(targetPath)) {
     fs.copyFileSync(targetPath, safetyPath);
   }
@@ -141,8 +151,8 @@ export function restoreFromBackupFile(sourcePath: string, actor?: AuthUser): voi
 
 export function restoreFromUploadedBuffer(buf: Buffer, actor?: AuthUser): void {
   validateSqliteBuffer(buf);
-  ensureBackupDir();
-  const tempPath = path.join(BACKUP_DIR, `upload_restore_${Date.now()}.db`);
+  const backupDir = ensureBackupDir();
+  const tempPath = path.join(backupDir, `upload_restore_${Date.now()}.db`);
   fs.writeFileSync(tempPath, buf);
   try {
     restoreFromBackupFile(tempPath, actor);

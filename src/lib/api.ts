@@ -1,4 +1,5 @@
 let memoryToken: string | null = null;
+let memoryOwnerToken: string | null = null;
 
 export function setAuthToken(token: string | null): void {
   memoryToken = token;
@@ -8,9 +9,28 @@ export function getAuthToken(): string | null {
   return memoryToken;
 }
 
+export function setOwnerToken(token: string | null): void {
+  memoryOwnerToken = token;
+}
+
+export function getOwnerToken(): string | null {
+  return memoryOwnerToken;
+}
+
+export function resolveApiUrl(path: string): string {
+  if (typeof window !== 'undefined' && path.startsWith('/api')) {
+    const proto = window.location.protocol;
+    const host = window.location.hostname;
+    if (proto === 'tauri:' || host === 'tauri.localhost') {
+      return `http://127.0.0.1:3000${path}`;
+    }
+  }
+  return path;
+}
+
 export async function apiFetch<T = unknown>(
   path: string,
-  options: RequestInit & { rawBody?: boolean } = {}
+  options: RequestInit & { rawBody?: boolean; ownerAuth?: boolean } = {}
 ): Promise<T> {
   const headers: Record<string, string> = {};
   if (options.headers) {
@@ -19,11 +39,14 @@ export async function apiFetch<T = unknown>(
   if (memoryToken) {
     headers['Authorization'] = `Bearer ${memoryToken}`;
   }
+  if (options.ownerAuth && memoryOwnerToken) {
+    headers['X-Owner-Authorization'] = `Bearer ${memoryOwnerToken}`;
+  }
   if (!options.rawBody && options.body && !headers['Content-Type']) {
     headers['Content-Type'] = 'application/json';
   }
 
-  const res = await fetch(path, {
+  const res = await fetch(resolveApiUrl(path), {
     ...options,
     headers,
   });
