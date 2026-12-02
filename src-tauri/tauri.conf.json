@@ -31,11 +31,11 @@
       "icons/icon.ico",
       "icons/icon.png"
     ],
-    "resources": [
-      "../dist/server.mjs",
-      "../package.json",
-      "../.env.example"
-    ],
+    "resources": {
+      "../dist/server.mjs": "server.mjs",
+      "../package.json": "package.json",
+      "../.env.example": ".env.example"
+    },
     "windows": {
       "webviewInstallMode": {
         "type": "embedBootstrapper"

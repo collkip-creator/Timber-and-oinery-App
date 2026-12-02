@@ -27,6 +27,10 @@ fn resolve_server_entry(app: &tauri::AppHandle) -> Option<PathBuf> {
         if nested.exists() {
             return Some(nested);
         }
+        let up_nested = res_dir.join("_up_").join("dist").join("server.mjs");
+        if up_nested.exists() {
+            return Some(up_nested);
+        }
     }
     let cwd_candidate = PathBuf::from("dist").join("server.mjs");
     if cwd_candidate.exists() {
@@ -91,7 +95,7 @@ fn main() {
                         let state = app.state::<BackendProcess>();
                         if let Ok(mut guard) = state.0.lock() {
                             *guard = Some(child);
-                        }
+                        };
                         wait_for_backend(3000);
                     }
                 }
@@ -109,7 +113,7 @@ fn main() {
                     let _ = child.kill();
                     let _ = child.wait();
                 }
-            }
+            };
         }
     });
 }
