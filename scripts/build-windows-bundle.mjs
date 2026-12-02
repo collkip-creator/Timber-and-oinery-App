@@ -20,14 +20,12 @@ for (const entry of fs.readdirSync(distDir)) {
   fs.cpSync(path.join(distDir, entry), path.join(appOutDir, entry), { recursive: true });
 }
 
-// Copy minimal runtime package.json & icon
-const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
+// Copy minimal runtime package.json & icon (server.mjs is self-contained)
 const runtimePkg = {
   name: 'timber-joinery-erp',
-  version: pkg.version || '1.0.0',
+  version: '1.0.0',
   private: true,
   type: 'module',
-  dependencies: pkg.dependencies || {},
 };
 fs.writeFileSync(path.join(appOutDir, 'package.json'), JSON.stringify(runtimePkg, null, 2));
 
@@ -161,14 +159,7 @@ Copy-Item -Path (Join-Path $SourceDir 'app') -Destination $InstallDir -Recurse -
 Copy-Item -Path (Join-Path $SourceDir 'Launch-TimberERP.vbs') -Destination $InstallDir -Force
 Copy-Item -Path (Join-Path $SourceDir 'Uninstall-TimberERP.ps1') -Destination $InstallDir -Force
 
-# Install production npm dependencies offline/local if node_modules missing
 $AppPath = Join-Path $InstallDir 'app'
-if (-not (Test-Path (Join-Path $AppPath 'node_modules'))) {
-    Write-Host 'Installing Express & Dotenv runtime dependencies...'
-    Push-Location $AppPath
-    & npm install --omit=dev --no-audit --no-fund
-    Pop-Location
-}
 
 # Create Desktop & Start Menu shortcuts
 $WshShell = New-Object -ComObject WScript.Shell

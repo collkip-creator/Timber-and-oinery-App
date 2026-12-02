@@ -10,7 +10,7 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
 }
 
 if (-not (Test-Path 'node_modules')) {
-    npm ci
+    npm install
 }
 
 npm run build
