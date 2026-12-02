@@ -1,0 +1,6 @@
+{
+  "name": "Highland Timber & Joinery ERP",
+  "description": "Offline-first Timber Inventory, Direct Sales, Cut-List Manufacturing, Offcut Accounting, and Profitability Management System for Kenyan hardware and joinery businesses.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

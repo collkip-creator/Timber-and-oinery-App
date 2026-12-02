@@ -1,0 +1,548 @@
+import React, { useEffect, useState } from 'react';
+import { Database, Download, ImagePlus, RotateCcw, Shield, Trash2, Upload } from 'lucide-react';
+import { apiFetch, getAuthToken, isSafeImageDataUrl } from '../lib/api.ts';
+
+export function AdminAndSettingsView({
+  mode,
+  onBrandingUpdated,
+}: {
+  mode: 'users' | 'settings';
+  onBrandingUpdated?: (branding: { businessName: string; businessLogo: string }) => void;
+}) {
+  const [users, setUsers] = useState<Array<Record<string, unknown>>>([]);
+  const [roles, setRoles] = useState<Array<{ id: number; name: string; description: string }>>([]);
+  const [auditLogs, setAuditLogs] = useState<Array<Record<string, unknown>>>([]);
+  const [settings, setSettings] = useState<Record<string, string>>({});
+  const [backups, setBackups] = useState<Array<{ filename: string; sizeBytes: number; modifiedAt: string }>>([]);
+
+  const [newUser, setNewUser] = useState({ username: '', fullName: '', email: '', roleId: '', password: '' });
+  const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
+
+  const loadUsers = async () => {
+    try {
+      const [uRes, logs] = await Promise.all([
+        apiFetch<{ users: Array<Record<string, unknown>>; roles: Array<{ id: number; name: string; description: string }> }>('/api/users'),
+        apiFetch<Array<Record<string, unknown>>>('/api/audit-logs'),
+      ]);
+      setUsers(uRes.users);
+      setRoles(uRes.roles);
+      setAuditLogs(logs);
+      if (!newUser.roleId && uRes.roles.length > 0) {
+        setNewUser((prev) => ({ ...prev, roleId: String(uRes.roles[0].id) }));
+      }
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const loadSettings = async () => {
+    try {
+      const [sett, bkpList] = await Promise.all([
+        apiFetch<Record<string, string>>('/api/settings'),
+        apiFetch<Array<{ filename: string; sizeBytes: number; modifiedAt: string }>>('/api/backups').catch(() => []),
+      ]);
+      setSettings(sett);
+      setBackups(bkpList);
+      onBrandingUpdated?.({
+        businessName: sett.business_name || 'Highland Timber & Joinery Ltd',
+        businessLogo: sett.business_logo || '',
+      });
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  useEffect(() => {
+    if (mode === 'users') void loadUsers();
+    else void loadSettings();
+  }, [mode]);
+
+  const handleCreateUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setSuccess('');
+    try {
+      await apiFetch('/api/users', {
+        method: 'POST',
+        body: JSON.stringify({ ...newUser, roleId: Number(newUser.roleId) }),
+      });
+      setNewUser((prev) => ({ ...prev, username: '', fullName: '', email: '', password: '' }));
+      setSuccess('Staff account created.');
+      await loadUsers();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const handleToggleUser = async (id: number, currentActive: number) => {
+    setError('');
+    try {
+      await apiFetch(`/api/users/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ isActive: currentActive !== 1 }),
+      });
+      await loadUsers();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setSuccess('');
+    try {
+      const updated = await apiFetch<Record<string, string>>('/api/settings', {
+        method: 'PUT',
+        body: JSON.stringify(settings),
+      });
+      setSettings(updated);
+      onBrandingUpdated?.({
+        businessName: updated.business_name || 'Highland Timber & Joinery Ltd',
+        businessLogo: updated.business_logo || '',
+      });
+      setSuccess('System configuration saved and branding updated.');
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const handleLogoFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setError('');
+    setSuccess('');
+
+    const allowedTypes = ['image/png', 'image/jpeg', 'image/webp'];
+    if (!allowedTypes.includes(file.type)) {
+      setError('Please upload a PNG, JPEG, or WebP logo image.');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setError('Logo image file must be under 5 MB.');
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const rawDataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!rawDataUrl) return;
+
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 256;
+        let { width, height } = img;
+        if (width > maxDim || height > maxDim) {
+          const scale = Math.min(maxDim / width, maxDim / height);
+          width = Math.max(1, Math.round(width * scale));
+          height = Math.max(1, Math.round(height * scale));
+        } else if (rawDataUrl.length <= 750_000 && isSafeImageDataUrl(rawDataUrl)) {
+          setSettings((prev) => ({ ...prev, business_logo: rawDataUrl }));
+          return;
+        }
+
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          setError('Could not process logo image in browser.');
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        const outputType = file.type === 'image/jpeg' ? 'image/jpeg' : 'image/png';
+        const compressed = canvas.toDataURL(outputType, 0.9);
+        if (!isSafeImageDataUrl(compressed) || compressed.length > 900_000) {
+          setError('Processed logo exceeds size limit. Please choose a smaller image.');
+          return;
+        }
+        setSettings((prev) => ({ ...prev, business_logo: compressed }));
+      };
+      img.onerror = () => {
+        setError('Could not read the selected image file.');
+      };
+      img.src = rawDataUrl;
+    };
+    reader.onerror = () => {
+      setError('Failed to read selected logo file.');
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleCreateBackup = async () => {
+    setError('');
+    setSuccess('');
+    try {
+      const res = await apiFetch<{ filename: string }>('/api/backups', { method: 'POST' });
+      setSuccess(`Local SQLite backup created: ${res.filename}`);
+      await loadSettings();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const handleDownloadBackup = async (filename: string) => {
+    const token = getAuthToken();
+    const res = await fetch(`/api/backups/${encodeURIComponent(filename)}/download`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) return;
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleRestoreBackup = async (filename: string) => {
+    setError('');
+    setSuccess('');
+    try {
+      await apiFetch(`/api/backups/${encodeURIComponent(filename)}/restore`, { method: 'POST' });
+      setSuccess(`Database restored cleanly from ${filename}.`);
+      await loadSettings();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const handleUploadRestore = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError('');
+    setSuccess('');
+    try {
+      const buf = await file.arrayBuffer();
+      await apiFetch('/api/backups/restore-upload', {
+        method: 'POST',
+        rawBody: true,
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: buf,
+      });
+      setSuccess(`Database restored from uploaded file (${file.name}).`);
+      await loadSettings();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  if (mode === 'users') {
+    return (
+      <div className="space-y-6">
+        {error && <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700">{error}</div>}
+        {success && <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-sm text-emerald-800">{success}</div>}
+
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+          <form onSubmit={handleCreateUser} className="xl:col-span-4 bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+            <h3 className="font-display text-base font-semibold text-slate-900">Create Staff Account</h3>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Full Name</label>
+              <input
+                required
+                value={newUser.fullName}
+                onChange={(e) => setNewUser({ ...newUser, fullName: e.target.value })}
+                className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Username</label>
+              <input
+                required
+                minLength={3}
+                value={newUser.username}
+                onChange={(e) => setNewUser({ ...newUser, username: e.target.value })}
+                className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-lg font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Role &amp; Permissions</label>
+              <select
+                value={newUser.roleId}
+                onChange={(e) => setNewUser({ ...newUser, roleId: e.target.value })}
+                className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
+              >
+                {roles.map((r) => (
+                  <option key={r.id} value={r.id}>{r.name}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Initial Password</label>
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={newUser.password}
+                onChange={(e) => setNewUser({ ...newUser, password: e.target.value })}
+                className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+            <button type="submit" className="w-full py-2 px-4 bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-medium rounded-lg cursor-pointer">
+              Create Staff User
+            </button>
+          </form>
+
+          <div className="xl:col-span-8 bg-white border border-slate-200 rounded-xl p-5">
+            <h3 className="font-display text-base font-semibold text-slate-900 mb-3">Registered Users &amp; Roles</h3>
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="text-left text-slate-500 border-b border-slate-200">
+                  <th className="py-2 font-medium">User</th>
+                  <th className="py-2 font-medium">Role</th>
+                  <th className="py-2 font-medium">Status</th>
+                  <th className="py-2 font-medium text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {users.map((u) => (
+                  <tr key={String(u.id)}>
+                    <td className="py-2.5">
+                      <div className="font-medium text-slate-900">{String(u.full_name)}</div>
+                      <div className="font-mono text-slate-500">@{String(u.username)}</div>
+                    </td>
+                    <td className="py-2.5 text-slate-700">{String(u.role_name)}</td>
+                    <td className="py-2.5">{Number(u.is_active) === 1 ? 'Active' : 'Disabled'}</td>
+                    <td className="py-2.5 text-right">
+                      <button
+                        onClick={() => handleToggleUser(Number(u.id), Number(u.is_active))}
+                        className="text-emerald-700 hover:underline font-medium cursor-pointer"
+                      >
+                        {Number(u.is_active) === 1 ? 'Disable' : 'Activate'}
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-5">
+          <div className="flex items-center gap-2 mb-3">
+            <Shield className="w-4 h-4 text-slate-600" />
+            <h3 className="font-display text-base font-semibold text-slate-900">Security &amp; Transaction Audit Log</h3>
+          </div>
+          <div className="overflow-x-auto max-h-80 overflow-y-auto">
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="text-left text-slate-500 border-b border-slate-200">
+                  <th className="py-2 font-medium">Timestamp</th>
+                  <th className="py-2 font-medium">User</th>
+                  <th className="py-2 font-medium">Action</th>
+                  <th className="py-2 font-medium">Entity</th>
+                  <th className="py-2 font-medium">Details</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {auditLogs.map((l) => (
+                  <tr key={String(l.id)}>
+                    <td className="py-1.5 font-mono text-slate-500 whitespace-nowrap">{String(l.created_at)}</td>
+                    <td className="py-1.5 font-mono text-slate-800">{String(l.username)}</td>
+                    <td className="py-1.5 font-medium text-slate-900">{String(l.action)}</td>
+                    <td className="py-1.5 font-mono text-slate-600">{String(l.entity_type)} #{String(l.entity_id)}</td>
+                    <td className="py-1.5 font-mono text-slate-500 truncate max-w-md">{String(l.details_json)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Settings & Local SQLite Backups
+  return (
+    <div className="space-y-6">
+      {error && <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700">{error}</div>}
+      {success && <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-sm text-emerald-800">{success}</div>}
+
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+        <form onSubmit={handleSaveSettings} className="xl:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+          <h3 className="font-display text-base font-semibold text-slate-900">Business &amp; Costing Configuration</h3>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Business Name</label>
+            <input
+              required
+              minLength={2}
+              maxLength={120}
+              value={settings.business_name || ''}
+              onChange={(e) => setSettings({ ...settings, business_name: e.target.value })}
+              className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1.5">
+              Business Logo (Optional · PNG, JPEG, or WebP)
+            </label>
+            <div className="flex flex-wrap items-center gap-3 p-3 bg-slate-50 border border-slate-200 rounded-lg">
+              {isSafeImageDataUrl(settings.business_logo) ? (
+                <img
+                  src={settings.business_logo}
+                  alt={settings.business_name || 'Business Logo Preview'}
+                  className="w-12 h-12 object-contain rounded-lg bg-white border border-slate-200 p-1 shrink-0"
+                />
+              ) : (
+                <div className="w-12 h-12 rounded-lg bg-white border border-dashed border-slate-300 flex items-center justify-center text-slate-400 shrink-0">
+                  <ImagePlus className="w-5 h-5" />
+                </div>
+              )}
+              <div className="flex-1 min-w-[160px] space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-xs font-medium rounded-lg cursor-pointer whitespace-nowrap shrink-0">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{isSafeImageDataUrl(settings.business_logo) ? 'Change Logo' : 'Upload Logo'}</span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      onChange={handleLogoFileChange}
+                      className="hidden"
+                    />
+                  </label>
+                  {isSafeImageDataUrl(settings.business_logo) && (
+                    <button
+                      type="button"
+                      onClick={() => setSettings((prev) => ({ ...prev, business_logo: '' }))}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 border border-red-200 rounded-lg cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Remove</span>
+                    </button>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  Displayed in the app header, sign-in screen, and printed sales receipts. Click Save Configuration to apply.
+                </p>
+              </div>
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Yard Address / Location</label>
+            <input
+              value={settings.business_location || ''}
+              onChange={(e) => setSettings({ ...settings, business_location: e.target.value })}
+              className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Phone</label>
+              <input
+                value={settings.business_phone || ''}
+                onChange={(e) => setSettings({ ...settings, business_phone: e.target.value })}
+                className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Timber Costing Method</label>
+              <select
+                value={settings.costing_method || 'FIFO'}
+                onChange={(e) => setSettings({ ...settings, costing_method: e.target.value })}
+                className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
+              >
+                <option value="FIFO">FIFO (First-In, First-Out)</option>
+                <option value="WEIGHTED_AVERAGE">Weighted Average Cost</option>
+              </select>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Automatic Scheduled Backup</label>
+              <select
+                value={settings.auto_backup_enabled || 'true'}
+                onChange={(e) => setSettings({ ...settings, auto_backup_enabled: e.target.value })}
+                className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
+              >
+                <option value="true">Enabled</option>
+                <option value="false">Disabled</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Interval (Hours)</label>
+              <input
+                type="number"
+                min="1"
+                value={settings.auto_backup_interval_hours || '24'}
+                onChange={(e) => setSettings({ ...settings, auto_backup_interval_hours: e.target.value })}
+                className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-lg font-mono"
+              />
+            </div>
+          </div>
+          <button type="submit" className="w-full py-2 px-4 bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-medium rounded-lg cursor-pointer">
+            Save Configuration
+          </button>
+        </form>
+
+        <div className="xl:col-span-7 bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="font-display text-base font-semibold text-slate-900">Local SQLite Database Backups</h3>
+              <p className="text-xs text-slate-500">
+                Create consistent local `.db` snapshots, download offline copies, or restore with integrity verification.
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <button
+                onClick={handleCreateBackup}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-medium rounded-lg cursor-pointer"
+              >
+                <Database className="w-3.5 h-3.5" /> Create Manual Backup
+              </button>
+              <label className="inline-flex items-center gap-1.5 px-3.5 py-2 border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-medium rounded-lg cursor-pointer">
+                <Upload className="w-3.5 h-3.5" />
+                <span>Restore .db File</span>
+                <input type="file" accept=".db" onChange={handleUploadRestore} className="hidden" />
+              </label>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="text-left text-slate-500 border-b border-slate-200">
+                  <th className="py-2 font-medium">Backup Filename</th>
+                  <th className="py-2 font-medium text-right">Size</th>
+                  <th className="py-2 font-medium">Created</th>
+                  <th className="py-2 font-medium text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {backups.map((b) => (
+                  <tr key={b.filename}>
+                    <td className="py-2.5 font-mono text-slate-900">{b.filename}</td>
+                    <td className="py-2.5 text-right font-mono tabular-nums">{(b.sizeBytes / 1024).toFixed(1)} KB</td>
+                    <td className="py-2.5 font-mono text-slate-600">{b.modifiedAt.slice(0, 19).replace('T', ' ')}</td>
+                    <td className="py-2.5 text-right space-x-3 whitespace-nowrap">
+                      <button
+                        onClick={() => handleDownloadBackup(b.filename)}
+                        className="inline-flex items-center gap-1 text-emerald-700 hover:underline cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" /> Download
+                      </button>
+                      <button
+                        onClick={() => handleRestoreBackup(b.filename)}
+                        className="inline-flex items-center gap-1 text-amber-700 hover:underline cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" /> Restore
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {backups.length === 0 && (
+              <p className="text-sm text-slate-500 py-8 text-center">No manual or scheduled backups created yet.</p>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,573 @@
+import express from 'express';
+import { getDb, seedDemoYardData } from '../db/database.ts';
+import {
+  bootstrapFirstAdmin,
+  getAuthStatus,
+  hashPassword,
+  loadUserWithPermissions,
+  logAudit,
+  loginUser,
+  requireAuth,
+  requirePermission,
+  type AuthenticatedRequest,
+} from '../services/authService.ts';
+import * as timber from '../services/timberService.ts';
+import * as mfg from '../services/manufacturingService.ts';
+import * as reports from '../services/reportsService.ts';
+import * as backups from '../services/backupService.ts';
+import { nowNairobiISO } from '../utils/time.ts';
+
+export function createApiRouter() {
+  const router = express.Router();
+
+  // ---- Health & Auth ----
+  router.get('/health', (_req, res) => {
+    const db = getDb();
+    db.prepare('SELECT 1').get();
+    res.json({ ok: true, timezone: 'Africa/Nairobi', timestamp: nowNairobiISO() });
+  });
+
+  router.get('/auth/status', (_req, res) => {
+    const db = getDb();
+    res.json(getAuthStatus(db));
+  });
+
+  router.post('/auth/bootstrap', (req, res) => {
+    try {
+      const db = getDb();
+      const result = bootstrapFirstAdmin(db, req.body);
+      res.status(201).json(result);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  router.post('/auth/login', (req, res) => {
+    try {
+      const db = getDb();
+      const result = loginUser(db, req.body);
+      res.json(result);
+    } catch (err) {
+      res.status(401).json({ error: (err as Error).message });
+    }
+  });
+
+  router.get('/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
+    res.json({ user: req.user });
+  });
+
+  // ---- Seed Demo Yard Data (Admin only) ----
+  router.post('/system/seed-demo', requireAuth, requirePermission('settings.manage'), (req: AuthenticatedRequest, res) => {
+    try {
+      const db = getDb();
+      const result = seedDemoYardData(db, req.user!.id);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  // ---- Dashboard ----
+  router.get('/dashboard', requireAuth, requirePermission('inventory.view'), (_req, res) => {
+    try {
+      res.json(reports.getDashboardData(getDb()));
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  // ---- Timber Catalogue ----
+  router.get('/catalogue', requireAuth, requirePermission('inventory.view'), (_req, res) => {
+    res.json(timber.listCatalogueData(getDb()));
+  });
+
+  router.post('/catalogue/species', requireAuth, requirePermission('catalog.manage'), (req: AuthenticatedRequest, res) => {
+    try {
+      res.status(201).json(timber.createSpecies(getDb(), req.user!, req.body));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  router.patch('/catalogue/species/:id/status', requireAuth, requirePermission('catalog.manage'), (req: AuthenticatedRequest, res) => {
+    try {
+      res.json(timber.toggleSpeciesStatus(getDb(), req.user!, Number(req.params.id), Boolean(req.body.isActive)));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  router.post('/catalogue/dimensions', requireAuth, requirePermission('catalog.manage'), (req: AuthenticatedRequest, res) => {
+    try {
+      res.status(201).json(timber.createDimension(getDb(), req.user!, req.body));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  router.patch('/catalogue/dimensions/:id/status', requireAuth, requirePermission('catalog.manage'), (req: AuthenticatedRequest, res) => {
+    try {
+      res.json(timber.toggleDimensionStatus(getDb(), req.user!, Number(req.params.id), Boolean(req.body.isActive)));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  router.post('/catalogue/items', requireAuth, requirePermission('catalog.manage'), (req: AuthenticatedRequest, res) => {
+    try {
+      res.status(201).json(timber.upsertTimberCatalogueItem(getDb(), req.user!, req.body));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  router.put('/catalogue/items/:id', requireAuth, requirePermission('catalog.manage'), (req: AuthenticatedRequest, res) => {
+    try {
+      res.json(timber.upsertTimberCatalogueItem(getDb(), req.user!, { ...req.body, id: Number(req.params.id) }));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  // ---- Suppliers ----
+  router.get('/suppliers', requireAuth, requirePermission('inventory.view'), (_req, res) => {
+    res.json(timber.listSuppliers(getDb()));
+  });
+
+  router.post('/suppliers', requireAuth, requirePermission('purchases.create'), (req: AuthenticatedRequest, res) => {
+    try {
+      res.status(201).json(timber.upsertSupplier(getDb(), req.user!, req.body));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  router.put('/suppliers/:id', requireAuth, requirePermission('purchases.create'), (req: AuthenticatedRequest, res) => {
+    try {
+      res.json(timber.upsertSupplier(getDb(), req.user!, { ...req.body, id: Number(req.params.id) }));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  router.post('/suppliers/:id/payments', requireAuth, requirePermission('purchases.confirm'), (req: AuthenticatedRequest, res) => {
+    try {
+      res.json(timber.recordSupplierPayment(getDb(), req.user!, Number(req.params.id), req.body));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  // ---- Customers ----
+  router.get('/customers', requireAuth, requirePermission('inventory.view'), (_req, res) => {
+    res.json(timber.listCustomers(getDb()));
+  });
+
+  router.post('/customers', requireAuth, requirePermission('sales.timber'), (req: AuthenticatedRequest, res) => {
+    try {
+      res.status(201).json(timber.upsertCustomer(getDb(), req.user!, req.body));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  router.put('/customers/:id', requireAuth, requirePermission('sales.timber'), (req: AuthenticatedRequest, res) => {
+    try {
+      res.json(timber.upsertCustomer(getDb(), req.user!, { ...req.body, id: Number(req.params.id) }));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  router.post('/customers/:id/payments', requireAuth, requirePermission('sales.timber'), (req: AuthenticatedRequest, res) => {
+    try {
+      res.json(timber.recordCustomerPayment(getDb(), req.user!, Number(req.params.id), req.body));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  // ---- Purchases ----
+  router.get('/purchases', requireAuth, requirePermission('inventory.view'), (_req, res) => {
+    res.json(timber.listPurchases(getDb()));
+  });
+
+  router.post('/purchases', requireAuth, requirePermission('purchases.create'), (req: AuthenticatedRequest, res) => {
+    try {
+      res.status(201).json(timber.createPurchase(getDb(), req.user!, req.body));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  router.post('/purchases/:id/confirm', requireAuth, requirePermission('purchases.confirm'), (req: AuthenticatedRequest, res) => {
+    try {
+      res.json(timber.confirmPurchase(getDb(), req.user!, Number(req.params.id)));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  // ---- Raw Timber Inventory ----
+  router.get('/inventory/raw', requireAuth, requirePermission('inventory.view'), (req, res) => {
+    const speciesId = req.query.speciesId ? Number(req.query.speciesId) : undefined;
+    const dimensionId = req.query.dimensionId ? Number(req.query.dimensionId) : undefined;
+    res.json(timber.getRawInventorySummary(getDb(), { speciesId, dimensionId }));
+  });
+
+  router.post('/inventory/raw/:lotId/adjust', requireAuth, requirePermission('inventory.adjust'), (req: AuthenticatedRequest, res) => {
+    try {
+      res.json(timber.adjustStockLot(getDb(), req.user!, Number(req.params.lotId), req.body));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  router.get('/inventory/conversions', requireAuth, requirePermission('inventory.view'), (_req, res) => {
+    res.json(timber.listTimberConversions(getDb()));
+  });
+
+  router.post('/inventory/convert', requireAuth, requirePermission('inventory.adjust'), (req: AuthenticatedRequest, res) => {
+    try {
+      res.status(201).json(timber.convertTimberDimension(getDb(), req.user!, req.body));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  // ---- Direct Timber Sales ----
+  router.get('/timber-sales', requireAuth, requirePermission('inventory.view'), (_req, res) => {
+    res.json(timber.listTimberSales(getDb()));
+  });
+
+  router.post('/timber-sales', requireAuth, requirePermission('sales.timber'), (req: AuthenticatedRequest, res) => {
+    try {
+      res.status(201).json(timber.createTimberSale(getDb(), req.user!, req.body));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  // ---- Offcuts & Wastage ----
+  router.get('/offcuts', requireAuth, requirePermission('inventory.view'), (req, res) => {
+    const status = typeof req.query.status === 'string' ? req.query.status : undefined;
+    res.json(timber.listOffcutsAndWastage(getDb(), status));
+  });
+
+  router.post('/offcuts/:id/assess', requireAuth, requirePermission('offcuts.assess'), (req: AuthenticatedRequest, res) => {
+    try {
+      res.json(timber.assessOffcut(getDb(), req.user!, Number(req.params.id), req.body));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  // ---- Product Catalogue & BOM ----
+  router.get('/products', requireAuth, requirePermission('inventory.view'), (_req, res) => {
+    res.json(mfg.listProducts(getDb()));
+  });
+
+  router.post('/products', requireAuth, requirePermission('bom.manage'), (req: AuthenticatedRequest, res) => {
+    try {
+      res.status(201).json(mfg.upsertProduct(getDb(), req.user!, req.body));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  router.put('/products/:id', requireAuth, requirePermission('bom.manage'), (req: AuthenticatedRequest, res) => {
+    try {
+      res.json(mfg.upsertProduct(getDb(), req.user!, { ...req.body, id: Number(req.params.id) }));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  router.get('/boms', requireAuth, requirePermission('inventory.view'), (req, res) => {
+    const productId = req.query.productId ? Number(req.query.productId) : undefined;
+    res.json(mfg.listBoms(getDb(), productId));
+  });
+
+  router.post('/boms', requireAuth, requirePermission('bom.manage'), (req: AuthenticatedRequest, res) => {
+    try {
+      res.status(201).json(mfg.createBom(getDb(), req.user!, req.body));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  // ---- Production Planning & Manufacturing ----
+  router.post('/manufacturing/plan', requireAuth, requirePermission('manufacturing.plan'), (req, res) => {
+    try {
+      res.json(mfg.planProductionRun(getDb(), req.body));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  router.get('/manufacturing/batches', requireAuth, requirePermission('inventory.view'), (_req, res) => {
+    res.json(mfg.listProductionBatches(getDb()));
+  });
+
+  router.post('/manufacturing/batches', requireAuth, requirePermission('manufacturing.execute'), (req: AuthenticatedRequest, res) => {
+    try {
+      res.status(201).json(mfg.createProductionBatch(getDb(), req.user!, req.body));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  router.post('/manufacturing/batches/:id/complete', requireAuth, requirePermission('manufacturing.execute'), (req: AuthenticatedRequest, res) => {
+    try {
+      res.json(mfg.completeProductionBatch(getDb(), req.user!, Number(req.params.id), req.body));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  // ---- Finished Goods & Product Sales ----
+  router.get('/inventory/finished', requireAuth, requirePermission('inventory.view'), (_req, res) => {
+    res.json(mfg.listFinishedGoods(getDb()));
+  });
+
+  router.get('/product-sales', requireAuth, requirePermission('inventory.view'), (_req, res) => {
+    res.json(mfg.listProductSales(getDb()));
+  });
+
+  router.post('/product-sales', requireAuth, requirePermission('sales.product'), (req: AuthenticatedRequest, res) => {
+    try {
+      res.status(201).json(mfg.createProductSale(getDb(), req.user!, req.body));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  // ---- Reports, Ledger, Audit ----
+  router.get('/reports/financial', requireAuth, requirePermission('reports.view'), (req, res) => {
+    res.json(
+      reports.getFinancialReport(getDb(), {
+        period: typeof req.query.period === 'string' ? req.query.period : 'monthly',
+        startDate: typeof req.query.startDate === 'string' ? req.query.startDate : undefined,
+        endDate: typeof req.query.endDate === 'string' ? req.query.endDate : undefined,
+      })
+    );
+  });
+
+  router.get('/ledger', requireAuth, requirePermission('inventory.view'), (req, res) => {
+    res.json(
+      reports.queryMovementLedger(getDb(), {
+        movementType: typeof req.query.movementType === 'string' ? req.query.movementType : undefined,
+        speciesId: req.query.speciesId ? Number(req.query.speciesId) : undefined,
+        dimensionId: req.query.dimensionId ? Number(req.query.dimensionId) : undefined,
+        startDate: typeof req.query.startDate === 'string' ? req.query.startDate : undefined,
+        endDate: typeof req.query.endDate === 'string' ? req.query.endDate : undefined,
+        search: typeof req.query.search === 'string' ? req.query.search : undefined,
+      })
+    );
+  });
+
+  router.get('/audit-logs', requireAuth, requirePermission('reports.view'), (_req, res) => {
+    res.json(reports.listAuditLogs(getDb()));
+  });
+
+  // ---- User Management ----
+  router.get('/users', requireAuth, requirePermission('users.manage'), (_req, res) => {
+    const db = getDb();
+    const users = db
+      .prepare(`
+        SELECT u.id, u.username, u.full_name, u.email, u.role_id, r.name AS role_name, u.is_active, u.created_at
+        FROM users u
+        JOIN roles r ON r.id = u.role_id
+        ORDER BY u.id ASC
+      `)
+      .all();
+    const roles = db.prepare('SELECT * FROM roles ORDER BY id ASC').all();
+    res.json({ users, roles });
+  });
+
+  router.post('/users', requireAuth, requirePermission('users.manage'), (req: AuthenticatedRequest, res) => {
+    try {
+      const db = getDb();
+      const { username, fullName, email, roleId, password } = req.body;
+      if (!username || String(username).trim().length < 3) throw new Error('Username must be at least 3 characters.');
+      if (!fullName || String(fullName).trim().length < 2) throw new Error('Full name is required.');
+      if (!password || String(password).length < 6) throw new Error('Password must be at least 6 characters.');
+
+      const now = nowNairobiISO();
+      const info = db
+        .prepare(`
+          INSERT INTO users (username, full_name, email, role_id, password_hash, is_active, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+        `)
+        .run(
+          String(username).trim().toLowerCase(),
+          String(fullName).trim(),
+          String(email ?? '').trim(),
+          Number(roleId),
+          hashPassword(String(password)),
+          now,
+          now
+        );
+      const id = Number(info.lastInsertRowid);
+      logAudit(db, req.user!, 'CREATE_USER', 'users', id, { username, roleId });
+      res.status(201).json(loadUserWithPermissions(db, id));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  router.patch('/users/:id', requireAuth, requirePermission('users.manage'), (req: AuthenticatedRequest, res) => {
+    try {
+      const db = getDb();
+      const targetId = Number(req.params.id);
+      if (targetId === req.user!.id && req.body.isActive === false) {
+        throw new Error('You cannot deactivate your own active session account.');
+      }
+      const now = nowNairobiISO();
+      if (typeof req.body.roleId === 'number') {
+        db.prepare('UPDATE users SET role_id = ?, updated_at = ? WHERE id = ?').run(req.body.roleId, now, targetId);
+      }
+      if (typeof req.body.isActive === 'boolean') {
+        db.prepare('UPDATE users SET is_active = ?, updated_at = ? WHERE id = ?').run(
+          req.body.isActive ? 1 : 0,
+          now,
+          targetId
+        );
+      }
+      if (req.body.newPassword && String(req.body.newPassword).length >= 6) {
+        db.prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?').run(
+          hashPassword(String(req.body.newPassword)),
+          now,
+          targetId
+        );
+      }
+      logAudit(db, req.user!, 'UPDATE_USER', 'users', targetId, {
+        roleId: req.body.roleId,
+        isActive: req.body.isActive,
+        passwordChanged: Boolean(req.body.newPassword),
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  // ---- Settings & Backups ----
+  router.get('/settings', requireAuth, (_req, res) => {
+    const db = getDb();
+    const rows = db.prepare('SELECT key, value, updated_at FROM app_settings').all() as Array<{
+      key: string;
+      value: string;
+      updated_at: string;
+    }>;
+    res.json(Object.fromEntries(rows.map((r) => [r.key, r.value])));
+  });
+
+  router.put('/settings', requireAuth, requirePermission('settings.manage'), (req: AuthenticatedRequest, res) => {
+    try {
+      const db = getDb();
+      const allowedKeys = [
+        'business_name',
+        'business_location',
+        'business_phone',
+        'business_logo',
+        'costing_method',
+        'auto_backup_enabled',
+        'auto_backup_interval_hours',
+      ];
+
+      if (req.body.business_name !== undefined) {
+        const cleanName = String(req.body.business_name).trim();
+        if (cleanName.length < 2 || cleanName.length > 120) {
+          throw new Error('Business name must be between 2 and 120 characters.');
+        }
+      }
+
+      if (req.body.business_logo !== undefined) {
+        const logoVal = String(req.body.business_logo).trim();
+        if (logoVal !== '') {
+          const isValidRaster = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(logoVal);
+          if (!isValidRaster) {
+            throw new Error('Logo must be a valid PNG, JPEG, or WebP image.');
+          }
+          if (logoVal.length > 1_000_000) {
+            throw new Error('Logo image is too large. Please upload an image under 750 KB.');
+          }
+        }
+      }
+
+      const now = nowNairobiISO();
+      const upsert = db.prepare(
+        'INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
+      );
+      for (const k of allowedKeys) {
+        if (req.body[k] !== undefined) {
+          const val = k === 'business_name' || k === 'business_logo' ? String(req.body[k]).trim() : String(req.body[k]);
+          upsert.run(k, val, now);
+        }
+      }
+
+      const auditSummary = {
+        ...req.body,
+        business_logo: req.body.business_logo !== undefined ? (req.body.business_logo ? '[LOGO_UPDATED]' : '[LOGO_REMOVED]') : undefined,
+      };
+      logAudit(db, req.user!, 'UPDATE_SETTINGS', 'app_settings', 'global', auditSummary);
+      const rows = db.prepare('SELECT key, value FROM app_settings').all() as Array<{ key: string; value: string }>;
+      res.json(Object.fromEntries(rows.map((r) => [r.key, r.value])));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  router.get('/backups', requireAuth, requirePermission('backups.manage'), (_req, res) => {
+    res.json(backups.listLocalBackups());
+  });
+
+  router.post('/backups', requireAuth, requirePermission('backups.manage'), async (req: AuthenticatedRequest, res) => {
+    try {
+      const result = await backups.createLocalBackup('manual', req.user!);
+      res.status(201).json(result);
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  router.get('/backups/:filename/download', requireAuth, requirePermission('backups.manage'), (req, res) => {
+    try {
+      const fullPath = backups.resolveSafeBackupFile(String(req.params.filename));
+      res.download(fullPath);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  router.post('/backups/:filename/restore', requireAuth, requirePermission('backups.manage'), (req: AuthenticatedRequest, res) => {
+    try {
+      const fullPath = backups.resolveSafeBackupFile(String(req.params.filename));
+      backups.restoreFromBackupFile(fullPath, req.user!);
+      res.json({ ok: true, restoredFrom: req.params.filename });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  router.post(
+    '/backups/restore-upload',
+    requireAuth,
+    requirePermission('backups.manage'),
+    express.raw({ type: 'application/octet-stream', limit: '50mb' }),
+    (req: AuthenticatedRequest, res) => {
+      try {
+        if (!Buffer.isBuffer(req.body)) {
+          throw new Error('Expected raw binary SQLite .db file.');
+        }
+        backups.restoreFromUploadedBuffer(req.body, req.user!);
+        res.json({ ok: true });
+      } catch (err) {
+        res.status(400).json({ error: (err as Error).message });
+      }
+    }
+  );
+
+  return router;
+}

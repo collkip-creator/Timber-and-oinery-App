@@ -1,0 +1,325 @@
+import React, { useEffect, useState } from 'react';
+import {
+  BarChart3,
+  BookOpen,
+  Boxes,
+  ClipboardList,
+  Factory,
+  Hammer,
+  LayoutDashboard,
+  Layers,
+  LogOut,
+  Menu,
+  PackageCheck,
+  Receipt,
+  Scissors,
+  Settings,
+  ShoppingBag,
+  TreePine,
+  Truck,
+  UserCog,
+  Users,
+  X,
+} from 'lucide-react';
+import { AuthGate } from './components/AuthGate.tsx';
+import { apiFetch, isSafeImageDataUrl, setAuthToken } from './lib/api.ts';
+import type { AuthUser, NavSectionId } from './types/erp.ts';
+import { DashboardView } from './views/DashboardView.tsx';
+import { TimberCatalogueView } from './views/TimberCatalogueView.tsx';
+import { PartiesView } from './views/PartiesView.tsx';
+import { PurchasesView } from './views/PurchasesView.tsx';
+import { RawInventoryView } from './views/RawInventoryView.tsx';
+import { DirectTimberSalesView } from './views/DirectTimberSalesView.tsx';
+import { OffcutManagementView } from './views/OffcutManagementView.tsx';
+import { ProductsAndBomView } from './views/ProductsAndBomView.tsx';
+import { ManufacturingView } from './views/ManufacturingView.tsx';
+import { FinishedGoodsAndSalesView } from './views/FinishedGoodsAndSalesView.tsx';
+import { LedgerAndReportsView } from './views/LedgerAndReportsView.tsx';
+import { AdminAndSettingsView } from './views/AdminAndSettingsView.tsx';
+
+interface NavItem {
+  id: NavSectionId;
+  label: string;
+  group: string;
+  icon: React.ComponentType<{ className?: string }>;
+  requiredPerm?: string;
+}
+
+const NAV_ITEMS: NavItem[] = [
+  { id: 'dashboard', label: 'Dashboard', group: 'Overview', icon: LayoutDashboard, requiredPerm: 'inventory.view' },
+  { id: 'timber-catalogue', label: 'Timber Catalogue', group: 'Raw Timber', icon: BookOpen, requiredPerm: 'inventory.view' },
+  { id: 'suppliers', label: 'Suppliers', group: 'Raw Timber', icon: Truck, requiredPerm: 'inventory.view' },
+  { id: 'purchases', label: 'Purchases', group: 'Raw Timber', icon: ShoppingBag, requiredPerm: 'inventory.view' },
+  { id: 'raw-inventory', label: 'Raw Timber Inventory', group: 'Raw Timber', icon: Layers, requiredPerm: 'inventory.view' },
+  { id: 'timber-sales', label: 'Direct Timber Sales', group: 'Raw Timber', icon: Receipt, requiredPerm: 'sales.timber' },
+  { id: 'offcuts', label: 'Offcut Management', group: 'Raw Timber', icon: Scissors, requiredPerm: 'inventory.view' },
+  { id: 'product-catalogue', label: 'Product Catalogue', group: 'Manufacturing', icon: Boxes, requiredPerm: 'inventory.view' },
+  { id: 'bom', label: 'Bill of Materials', group: 'Manufacturing', icon: ClipboardList, requiredPerm: 'inventory.view' },
+  { id: 'production-planning', label: 'Production Planning', group: 'Manufacturing', icon: Hammer, requiredPerm: 'manufacturing.plan' },
+  { id: 'manufacturing', label: 'Manufacturing', group: 'Manufacturing', icon: Factory, requiredPerm: 'inventory.view' },
+  { id: 'finished-goods', label: 'Finished Products', group: 'Manufacturing', icon: PackageCheck, requiredPerm: 'inventory.view' },
+  { id: 'product-sales', label: 'Product Sales', group: 'Manufacturing', icon: Receipt, requiredPerm: 'sales.product' },
+  { id: 'customers', label: 'Customers', group: 'Accounts & Audit', icon: Users, requiredPerm: 'inventory.view' },
+  { id: 'ledger', label: 'Stock Movement Ledger', group: 'Accounts & Audit', icon: Layers, requiredPerm: 'inventory.view' },
+  { id: 'reports', label: 'Financial Reports', group: 'Accounts & Audit', icon: BarChart3, requiredPerm: 'reports.view' },
+  { id: 'users', label: 'User Management', group: 'Administration', icon: UserCog, requiredPerm: 'users.manage' },
+  { id: 'settings', label: 'Settings & Backups', group: 'Administration', icon: Settings, requiredPerm: 'settings.manage' },
+];
+
+export default function App() {
+  const [bootChecked, setBootChecked] = useState(false);
+  const [bootstrapped, setBootstrapped] = useState(true);
+  const [branding, setBranding] = useState<{ businessName: string; businessLogo: string }>({
+    businessName: 'Highland Timber & Joinery Ltd',
+    businessLogo: '',
+  });
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [activeTab, setActiveTab] = useState<NavSectionId>('dashboard');
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  useEffect(() => {
+    apiFetch<{
+      bootstrapped: boolean;
+      branding?: { businessName: string; businessLogo: string };
+    }>('/api/auth/status')
+      .then((res) => {
+        setBootstrapped(res.bootstrapped);
+        if (res.branding) {
+          setBranding(res.branding);
+        }
+      })
+      .catch(() => {
+        setBootstrapped(true);
+      })
+      .finally(() => setBootChecked(true));
+  }, []);
+
+  useEffect(() => {
+    const name = branding.businessName || 'Highland Timber & Joinery Ltd';
+    document.title = `${name} · Timber Inventory, Sales & Manufacturing`;
+  }, [branding.businessName]);
+
+  useEffect(() => {
+    if (!user) return;
+    apiFetch<Record<string, string>>('/api/settings')
+      .then((sett) => {
+        setBranding({
+          businessName: sett.business_name || 'Highland Timber & Joinery Ltd',
+          businessLogo: sett.business_logo || '',
+        });
+      })
+      .catch(() => {
+        // Keep existing branding if settings fetch fails
+      });
+  }, [user]);
+
+  if (!bootChecked) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center text-sm text-slate-500">
+        Initializing local SQLite workspace...
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <AuthGate bootstrapped={bootstrapped} branding={branding} onAuthenticated={(u) => setUser(u)} />;
+  }
+
+  const hasPerm = (perm?: string) => !perm || user.permissions.includes(perm);
+  const visibleNav = NAV_ITEMS.filter((item) => hasPerm(item.requiredPerm));
+  const groups = Array.from(new Set(visibleNav.map((i) => i.group)));
+  const currentItem = NAV_ITEMS.find((i) => i.id === activeTab) ?? NAV_ITEMS[0];
+
+  const handleSignOut = () => {
+    setAuthToken(null);
+    setUser(null);
+    setActiveTab('dashboard');
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-50 flex">
+      {/* Mobile Sidebar Backdrop */}
+      {sidebarOpen && (
+        <div
+          className="fixed inset-0 z-30 bg-slate-900/50 lg:hidden"
+          onClick={() => setSidebarOpen(false)}
+        />
+      )}
+
+      {/* Sidebar */}
+      <aside
+        className={`no-print fixed lg:static inset-y-0 left-0 z-40 w-64 bg-slate-900 text-slate-200 flex flex-col shrink-0 transition-transform duration-150 ${
+          sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
+        }`}
+      >
+        <div className="h-14 px-4 flex items-center justify-between gap-2 border-b border-slate-800">
+          <div className="flex items-center gap-2.5 min-w-0">
+            {isSafeImageDataUrl(branding.businessLogo) ? (
+              <img
+                src={branding.businessLogo}
+                alt={branding.businessName}
+                className="w-7 h-7 object-contain rounded bg-white p-0.5 shrink-0"
+              />
+            ) : (
+              <TreePine className="w-5 h-5 text-emerald-400 shrink-0" />
+            )}
+            <span
+              className="font-display text-sm font-semibold text-white truncate"
+              title={branding.businessName}
+            >
+              {branding.businessName || 'Highland Timber & Joinery Ltd'}
+            </span>
+          </div>
+          <button
+            onClick={() => setSidebarOpen(false)}
+            className="lg:hidden p-1 text-slate-400 hover:text-white cursor-pointer"
+            aria-label="Close navigation"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
+          {groups.map((grp) => (
+            <div key={grp}>
+              <div className="px-2.5 pb-1.5 text-xs font-medium text-slate-400">{grp}</div>
+              <div className="space-y-0.5">
+                {visibleNav
+                  .filter((i) => i.group === grp)
+                  .map((item) => {
+                    const Icon = item.icon;
+                    const active = item.id === activeTab;
+                    return (
+                      <button
+                        key={item.id}
+                        onClick={() => {
+                          setActiveTab(item.id);
+                          setSidebarOpen(false);
+                        }}
+                        className={`w-full flex items-center gap-2.5 px-2.5 py-2 text-xs font-medium rounded-lg transition-colors cursor-pointer text-left ${
+                          active
+                            ? 'bg-emerald-700 text-white'
+                            : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                        }`}
+                      >
+                        <Icon className="w-4 h-4 shrink-0" />
+                        <span className="truncate">{item.label}</span>
+                      </button>
+                    );
+                  })}
+              </div>
+            </div>
+          ))}
+        </nav>
+
+        <div className="p-4 border-t border-slate-800 text-xs">
+          <div className="font-medium text-white truncate">{user.fullName}</div>
+          <div className="text-slate-400 mt-0.5">
+            {user.roleName} · <span className="font-mono">@{user.username}</span>
+          </div>
+          <button
+            onClick={handleSignOut}
+            className="mt-3 w-full flex items-center justify-center gap-1.5 py-1.5 px-3 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Sign Out</span>
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Content */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        <header className="no-print h-14 bg-white border-b border-slate-200 px-4 lg:px-6 flex items-center justify-between gap-4 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              onClick={() => setSidebarOpen(true)}
+              className="lg:hidden p-1.5 text-slate-600 hover:text-slate-900 rounded-lg cursor-pointer"
+              aria-label="Open navigation"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <div className="text-sm font-medium text-slate-500 truncate">
+              <span>{currentItem.group}</span>
+              <span className="mx-2 text-slate-300">/</span>
+              <span className="font-display font-semibold text-slate-900">{currentItem.label}</span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3.5 shrink-0 text-xs">
+            <div className="hidden md:flex items-center gap-2 text-slate-700 font-medium">
+              {isSafeImageDataUrl(branding.businessLogo) && (
+                <img
+                  src={branding.businessLogo}
+                  alt={branding.businessName}
+                  className="w-6 h-6 object-contain rounded border border-slate-200 bg-white p-0.5 shrink-0"
+                />
+              )}
+              <span className="truncate max-w-[220px]">
+                {branding.businessName || 'Highland Timber & Joinery Ltd'}
+              </span>
+            </div>
+            <span className="hidden xl:inline font-mono text-slate-500">KES · Africa/Nairobi · SQLite Local</span>
+            {hasPerm('sales.timber') && activeTab !== 'timber-sales' && (
+              <button
+                onClick={() => setActiveTab('timber-sales')}
+                className="px-3.5 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white font-medium rounded-lg whitespace-nowrap cursor-pointer"
+              >
+                New Timber Sale
+              </button>
+            )}
+          </div>
+        </header>
+
+        <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto">
+          {activeTab === 'dashboard' && (
+            <DashboardView onNavigate={setActiveTab} canManageSettings={hasPerm('settings.manage')} />
+          )}
+          {activeTab === 'timber-catalogue' && (
+            <TimberCatalogueView canManage={hasPerm('catalog.manage')} />
+          )}
+          {activeTab === 'suppliers' && <PartiesView mode="suppliers" />}
+          {activeTab === 'customers' && <PartiesView mode="customers" />}
+          {activeTab === 'purchases' && <PurchasesView canConfirm={hasPerm('purchases.confirm')} />}
+          {activeTab === 'raw-inventory' && (
+            <RawInventoryView canAdjust={hasPerm('inventory.adjust')} canManageCatalog={hasPerm('catalog.manage')} />
+          )}
+          {activeTab === 'timber-sales' && (
+            <DirectTimberSalesView
+              canConvert={hasPerm('inventory.adjust')}
+              canManageCatalog={hasPerm('catalog.manage')}
+            />
+          )}
+          {activeTab === 'offcuts' && <OffcutManagementView canAssess={hasPerm('offcuts.assess')} />}
+          {activeTab === 'product-catalogue' && (
+            <ProductsAndBomView mode="products" canManage={hasPerm('bom.manage')} />
+          )}
+          {activeTab === 'bom' && (
+            <ProductsAndBomView mode="bom" canManage={hasPerm('bom.manage')} />
+          )}
+          {activeTab === 'production-planning' && (
+            <ManufacturingView
+              mode="planning"
+              canExecute={hasPerm('manufacturing.execute')}
+              canOverrideShortage={hasPerm('manufacturing.override_shortage')}
+            />
+          )}
+          {activeTab === 'manufacturing' && (
+            <ManufacturingView
+              mode="manufacturing"
+              canExecute={hasPerm('manufacturing.execute')}
+              canOverrideShortage={hasPerm('manufacturing.override_shortage')}
+            />
+          )}
+          {activeTab === 'finished-goods' && <FinishedGoodsAndSalesView mode="finished-goods" />}
+          {activeTab === 'product-sales' && <FinishedGoodsAndSalesView mode="product-sales" />}
+          {activeTab === 'ledger' && <LedgerAndReportsView mode="ledger" />}
+          {activeTab === 'reports' && <LedgerAndReportsView mode="reports" />}
+          {activeTab === 'users' && <AdminAndSettingsView mode="users" />}
+          {activeTab === 'settings' && (
+            <AdminAndSettingsView mode="settings" onBrandingUpdated={setBranding} />
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}
