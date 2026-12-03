@@ -497,12 +497,17 @@ export async function syncNowViaFirebase(options: { interactive?: boolean } = {}
   if (activeCloudSyncPromise) return activeCloudSyncPromise;
 
   activeCloudSyncPromise = (async () => {
+    const online = typeof navigator === 'undefined' ? true : navigator.onLine;
+    if (online && options.interactive) {
+      await ensureSignedInUser();
+    }
+
     const ctx = await apiFetch<CloudSyncContext>('/api/sync/cloud/context');
     if (!ctx.licenseKey) {
       throw new Error('Activate an Organisation Licence Key first before syncing to Cloud.');
     }
 
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    if (!online) {
       await apiFetch('/api/sync/cloud/complete', {
         method: 'POST',
         body: JSON.stringify({
@@ -523,9 +528,7 @@ export async function syncNowViaFirebase(options: { interactive?: boolean } = {}
       };
     }
 
-    if (options.interactive) {
-      await ensureSignedInUser();
-    } else if (!auth.currentUser || !auth.currentUser.emailVerified) {
+    if (!auth.currentUser || !auth.currentUser.emailVerified) {
       return {
         ok: false,
         offline: false,

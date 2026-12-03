@@ -1,9 +1,11 @@
 import { initializeApp } from 'firebase/app';
 import {
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -78,6 +80,17 @@ async function testConnection(): Promise<void> {
 
 if (typeof window !== 'undefined') {
   void testConnection();
+  void getRedirectResult(auth).catch((err) => {
+    console.warn('Google Cloud redirect check:', err);
+  });
+}
+
+function isEmbeddedIframe(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.self !== window.top;
+  } catch {
+    return true;
+  }
 }
 
 export async function signInWithGoogleCloud(): Promise<User> {
@@ -97,7 +110,13 @@ export async function signInWithGoogleCloud(): Promise<User> {
       );
     }
     if (code === 'auth/popup-blocked') {
-      throw new Error('Sign-in popup was blocked. Please allow popups for this window and try again.');
+      if (!isEmbeddedIframe()) {
+        await signInWithRedirect(auth, provider);
+        throw new Error('Redirecting to Google Sign-In...');
+      }
+      throw new Error(
+        'Pop-up was blocked by your browser. Click the blocked pop-up icon on the right side of the address bar, choose "Always allow pop-ups and redirects", and click Done—then try again (or open the app in a full browser tab).'
+      );
     }
     if (code === 'auth/popup-closed-by-user') {
       throw new Error('Google sign-in was cancelled before completing.');
