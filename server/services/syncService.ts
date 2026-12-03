@@ -154,7 +154,14 @@ export function validateCentralSyncUrl(rawUrl: string): string {
   }
 
   let pathname = parsed.pathname.replace(/\/+$/, '');
-  if (pathname.toLowerCase() === '/api') {
+  const lowerPath = pathname.toLowerCase();
+  if (lowerPath.endsWith('/api/health')) {
+    pathname = pathname.slice(0, -'/api/health'.length);
+  } else if (lowerPath.endsWith('/api/auth/status')) {
+    pathname = pathname.slice(0, -'/api/auth/status'.length);
+  } else if (lowerPath.endsWith('/index.html')) {
+    pathname = pathname.slice(0, -'/index.html'.length);
+  } else if (lowerPath === '/api') {
     pathname = '';
   }
   const normalized = `${parsed.origin}${pathname}`.replace(/\/+$/, '');
@@ -193,7 +200,7 @@ export async function parseCentralJsonResponse<T>(res: Response, endpointLabel: 
     }
     if (res.status === 404) {
       throw new Error(
-        `Central Hub returned HTTP 404 Not Found (${endpointLabel}). Ensure the updated ERP server is deployed at that URL.`
+        `Central Hub returned HTTP 404 Not Found (${endpointLabel}). Push the latest code and redeploy your Node backend (npm run build && npm start) at that URL, and verify <url>/api/health returns JSON.`
       );
     }
     throw new Error(
