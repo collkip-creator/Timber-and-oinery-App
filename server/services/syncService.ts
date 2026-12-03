@@ -146,6 +146,9 @@ function isPrivateOrLocalHostname(hostname: string): boolean {
 export function validateCentralSyncUrl(rawUrl: string): string {
   const trimmed = String(rawUrl || '').trim().replace(/\/+$/, '');
   if (!trimmed) return '';
+  if (trimmed.toLowerCase() === 'firebase://cloud') {
+    return 'firebase://cloud';
+  }
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
@@ -269,7 +272,8 @@ export function getSyncStatus(db: DatabaseSync): SyncStatusSummary {
   const lic = db.prepare('SELECT organization_id, license_key FROM license_state WHERE id = 1').get() as
     | { organization_id: string; license_key: string }
     | undefined;
-  const url = row.central_server_url || getDefaultCentralUrl();
+  const rawUrl = row.central_server_url || getDefaultCentralUrl();
+  const url = rawUrl || (lic?.license_key ? 'firebase://cloud' : '');
   const orgId = row.organization_id || lic?.organization_id || '';
   return {
     centralServerUrl: url,
@@ -280,7 +284,7 @@ export function getSyncStatus(db: DatabaseSync): SyncStatusSummary {
     lastSyncAt: row.last_sync_at || null,
     lastSyncStatus: row.last_sync_status || 'IDLE',
     lastSyncError: row.last_sync_error || '',
-    isConfigured: Boolean(url && lic?.license_key),
+    isConfigured: Boolean(lic?.license_key),
   };
 }
 
@@ -1836,7 +1840,7 @@ export function scheduleDebouncedBackgroundSync(): void {
     try {
       const db = getDb();
       const status = getSyncStatus(db);
-      if (status.isConfigured) {
+      if (status.isConfigured && status.centralServerUrl && status.centralServerUrl.startsWith('http')) {
         void syncNowWithCentral(db).catch(() => {
           // Offline or unreachable; keep pending_changes queued cleanly
         });
@@ -2226,13 +2230,232 @@ export async function joinOrganizationWithLicense(
   };
 }
 
+export function getCloudSyncContext(db: DatabaseSync) {
+  ensureLicenseRow(db);
+  ensureSyncRow(db);
+  const licRow = db.prepare('SELECT * FROM license_state WHERE id = 1').get() as {
+    installation_id: string;
+    license_key: string;
+    license_id: string;
+    organization_id: string;
+    organization_name: string;
+    licensee_name: string;
+    plan: string;
+    max_users: number;
+    max_machines: number;
+    issued_at: string | null;
+    expires_at: string | null;
+  };
+  return {
+    installationId: licRow.installation_id,
+    licenseKey: licRow.license_key || '',
+    licenseId: licRow.license_id || '',
+    organizationId: licRow.organization_id || '',
+    organizationName: licRow.organization_name || licRow.licensee_name || '',
+    plan: licRow.plan || 'TRIAL',
+    maxUsers: Number(licRow.max_users || 5),
+    maxMachines: Number(licRow.max_machines || 1),
+    issuedAt: licRow.issued_at || null,
+    expiresAt: licRow.expires_at || null,
+    ownerPublicKeyPem: getVerificationPublicKey(db),
+    syncStatus: getSyncStatus(db),
+    licenseStatus: getLicenseStatus(db),
+  };
+}
+
+export function applyCloudVerifyAndCache(
+  db: DatabaseSync,
+  input: {
+    status: string;
+    reason?: string;
+    checkedAt?: string;
+    ownerPublicKeyPem?: string;
+    organizationId?: string;
+    machineName?: string;
+    licenseKey?: string;
+  }
+) {
+  ensureLicenseRow(db);
+  ensureSyncRow(db);
+  const now = nowNairobiISO();
+  if (input.ownerPublicKeyPem) {
+    pinCentralPublicKeyIfUnset(db, input.ownerPublicKeyPem);
+  }
+  const licRow = db.prepare('SELECT license_key FROM license_state WHERE id = 1').get() as { license_key: string };
+  if (input.licenseKey && !licRow.license_key) {
+    activateLicenseKey(db, { id: null, username: 'cloud-sync' }, input.licenseKey);
+  }
+  updateLocalOnlineStatusCache(
+    db,
+    input.status || 'ACTIVE',
+    input.reason || '',
+    input.checkedAt || now
+  );
+  if (input.organizationId || input.machineName) {
+    db.prepare(`
+      UPDATE sync_state
+      SET central_server_url = COALESCE(NULLIF(central_server_url, ''), 'firebase://cloud'),
+          organization_id = COALESCE(NULLIF(?, ''), organization_id),
+          machine_name = COALESCE(NULLIF(?, ''), machine_name),
+          updated_at = ?
+      WHERE id = 1
+    `).run(input.organizationId || '', input.machineName || '', now);
+  }
+  if (input.status && input.status !== 'ACTIVE') {
+    db.prepare(`
+      UPDATE sync_state
+      SET last_sync_status = 'LOCKED',
+          last_sync_error = ?,
+          updated_at = ?
+      WHERE id = 1
+    `).run(input.reason || input.status, now);
+  }
+  return {
+    syncStatus: getSyncStatus(db),
+    licenseStatus: getLicenseStatus(db),
+  };
+}
+
+export function commitCloudJoinSnapshot(
+  db: DatabaseSync,
+  input: {
+    licenseKey: string;
+    ownerPublicKeyPem?: string;
+    organizationId: string;
+    organizationName: string;
+    machineName?: string;
+    version: number;
+    snapshot?: OrganizationSnapshot | null;
+    mode?: 'REPLACE' | 'MERGE';
+    checkedAt?: string;
+  }
+) {
+  ensureLicenseRow(db);
+  ensureSyncRow(db);
+  const now = nowNairobiISO();
+  const machineName = String(input.machineName || os.hostname() || 'Windows-PC').trim().slice(0, 80);
+
+  if (input.ownerPublicKeyPem) {
+    pinCentralPublicKeyIfUnset(db, input.ownerPublicKeyPem);
+  }
+
+  if (input.snapshot && input.snapshot.tables) {
+    applyOrganizationSnapshot(db, input.snapshot, input.mode || 'REPLACE');
+  }
+
+  activateLicenseKey(db, { id: null, username: 'cloud-join' }, input.licenseKey);
+
+  db.prepare(`
+    UPDATE sync_state
+    SET central_server_url = 'firebase://cloud',
+        organization_id = ?,
+        machine_name = ?,
+        last_synced_version = ?,
+        pending_changes = 0,
+        last_sync_at = ?,
+        last_sync_status = 'SYNCED',
+        last_sync_error = '',
+        updated_at = ?
+    WHERE id = 1
+  `).run(input.organizationId, machineName, Number(input.version || 0), now, now);
+
+  updateLocalOnlineStatusCache(db, 'ACTIVE', '', input.checkedAt || now);
+
+  const authStatus = getAuthStatus(db);
+  return {
+    joined: true,
+    hasSnapshot: Boolean(input.snapshot),
+    organizationId: input.organizationId,
+    organizationName: input.organizationName,
+    version: Number(input.version || 0),
+    bootstrapped: authStatus.bootstrapped,
+    branding: authStatus.branding,
+    licenseStatus: getLicenseStatus(db),
+    syncStatus: getSyncStatus(db),
+  };
+}
+
+export function applyCloudSnapshotFromRemote(
+  db: DatabaseSync,
+  input: {
+    snapshot: OrganizationSnapshot;
+    version: number;
+    mode: 'REPLACE' | 'MERGE';
+    organizationId?: string;
+  }
+) {
+  ensureLicenseRow(db);
+  ensureSyncRow(db);
+  const now = nowNairobiISO();
+  applyOrganizationSnapshot(db, input.snapshot, input.mode);
+  if (input.mode === 'REPLACE') {
+    db.prepare(`
+      UPDATE sync_state
+      SET central_server_url = COALESCE(NULLIF(central_server_url, ''), 'firebase://cloud'),
+          organization_id = COALESCE(NULLIF(?, ''), organization_id),
+          last_synced_version = ?,
+          pending_changes = 0,
+          last_sync_at = ?,
+          last_sync_status = 'SYNCED',
+          last_sync_error = '',
+          updated_at = ?
+      WHERE id = 1
+    `).run(input.organizationId || '', Number(input.version || 0), now, now);
+  }
+  return {
+    syncStatus: getSyncStatus(db),
+    licenseStatus: getLicenseStatus(db),
+    authStatus: getAuthStatus(db),
+  };
+}
+
+export function markCloudSyncCompleted(
+  db: DatabaseSync,
+  input: {
+    organizationId?: string;
+    version: number;
+    status?: 'SYNCED' | 'ERROR' | 'OFFLINE' | 'LOCKED';
+    error?: string;
+  }
+) {
+  ensureSyncRow(db);
+  const now = nowNairobiISO();
+  const status = input.status || 'SYNCED';
+  if (status === 'SYNCED') {
+    db.prepare(`
+      UPDATE sync_state
+      SET central_server_url = COALESCE(NULLIF(central_server_url, ''), 'firebase://cloud'),
+          organization_id = COALESCE(NULLIF(?, ''), organization_id),
+          last_synced_version = ?,
+          pending_changes = 0,
+          last_sync_at = ?,
+          last_sync_status = 'SYNCED',
+          last_sync_error = '',
+          updated_at = ?
+      WHERE id = 1
+    `).run(input.organizationId || '', Number(input.version || 0), now, now);
+  } else {
+    db.prepare(`
+      UPDATE sync_state
+      SET last_sync_status = ?,
+          last_sync_error = ?,
+          updated_at = ?
+      WHERE id = 1
+    `).run(status, input.error || '', now);
+  }
+  return {
+    syncStatus: getSyncStatus(db),
+    licenseStatus: getLicenseStatus(db),
+  };
+}
+
 export function startBackgroundSyncLoop(): void {
   if (backgroundTimer) return;
   backgroundTimer = setInterval(() => {
     try {
       const db = getDb();
       const status = getSyncStatus(db);
-      if (!status.isConfigured) return;
+      if (!status.isConfigured || !status.centralServerUrl || !status.centralServerUrl.startsWith('http')) return;
       void syncNowWithCentral(db).catch(() => {
         // Offline or transient error: retry on next interval
       });

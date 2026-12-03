@@ -152,6 +152,53 @@ export function createApiRouter() {
     }
   });
 
+  router.get('/auth/join-info', (_req, res) => {
+    const db = getDb();
+    const authStatus = getAuthStatus(db);
+    const ctx = sync.getCloudSyncContext(db);
+    res.json({
+      installationId: ctx.installationId,
+      machineName: ctx.syncStatus.machineName,
+      bootstrapped: authStatus.bootstrapped,
+    });
+  });
+
+  router.post('/auth/join-cloud-organization', async (req, res) => {
+    try {
+      const db = getDb();
+      const authStatus = getAuthStatus(db);
+      if (authStatus.bootstrapped) {
+        const header = req.headers.authorization;
+        const rawToken = header && header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+        const { verifyToken } = await import('../services/authService.ts');
+        const payload = rawToken ? verifyToken(rawToken) : null;
+        const caller = payload ? loadUserWithPermissions(db, payload.userId) : null;
+        if (!caller || !caller.permissions.includes('settings.manage')) {
+          res.status(409).json({
+            error:
+              'This computer already has local accounts. Sign in as Admin and use Cloud Sync in Settings, or use a fresh installation.',
+          });
+          return;
+        }
+      }
+
+      const result = sync.commitCloudJoinSnapshot(db, {
+        licenseKey: String(req.body?.licenseKey || ''),
+        ownerPublicKeyPem: req.body?.ownerPublicKeyPem ? String(req.body.ownerPublicKeyPem) : undefined,
+        organizationId: String(req.body?.organizationId || ''),
+        organizationName: String(req.body?.organizationName || ''),
+        machineName: req.body?.machineName ? String(req.body.machineName) : undefined,
+        version: Number(req.body?.version || 0),
+        snapshot: req.body?.snapshot || null,
+        mode: req.body?.mode === 'MERGE' ? 'MERGE' : 'REPLACE',
+        checkedAt: req.body?.checkedAt ? String(req.body.checkedAt) : undefined,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
   router.post('/auth/login', (req, res) => {
     try {
       const db = getDb();
@@ -847,6 +894,48 @@ export function createApiRouter() {
         req.body?.centralServerUrl ? String(req.body.centralServerUrl) : undefined
       );
       res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  // ---- Built-In Firebase Cloud Sync Local SQLite Bridge (Zero Central URL) ----
+  router.get('/sync/cloud/context', requireAuth, (_req, res) => {
+    try {
+      res.json(sync.getCloudSyncContext(getDb()));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  router.get('/sync/cloud/export', requireAuth, (_req, res) => {
+    try {
+      const db = getDb();
+      res.json(sync.exportOrganizationSnapshot(db));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  router.post('/sync/cloud/verify-cache', requireAuth, (req, res) => {
+    try {
+      res.json(sync.applyCloudVerifyAndCache(getDb(), req.body || {}));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  router.post('/sync/cloud/apply-snapshot', requireAuth, (req, res) => {
+    try {
+      res.json(sync.applyCloudSnapshotFromRemote(getDb(), req.body || {}));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  router.post('/sync/cloud/complete', requireAuth, (req, res) => {
+    try {
+      res.json(sync.markCloudSyncCompleted(getDb(), req.body || {}));
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
     }

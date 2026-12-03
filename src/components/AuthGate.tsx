@@ -1,6 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { CloudDownload, Lock, ShieldCheck, TreePine, UserCheck } from 'lucide-react';
+import { Cloud, CloudDownload, Lock, ShieldCheck, TreePine, UserCheck } from 'lucide-react';
+import type { User } from 'firebase/auth';
 import { apiFetch, isSafeImageDataUrl, setAuthToken } from '../lib/api.ts';
+import { formatCloudError, signInWithGoogleCloud, subscribeCloudAuth } from '../lib/firebase.ts';
+import { joinOrganizationViaFirebase } from '../lib/firebaseSync.ts';
 import type { AuthUser } from '../types/erp.ts';
 
 interface AuthGateProps {
@@ -38,9 +41,15 @@ export function AuthGate({
   const [confirmPassword, setConfirmPassword] = useState('');
 
   // Central organization join / optional initial link
-  const [centralServerUrl, setCentralServerUrl] = useState(defaultCentralServerUrl);
+  const [useCustomUrl, setUseCustomUrl] = useState(
+    Boolean(defaultCentralServerUrl && defaultCentralServerUrl.startsWith('http'))
+  );
+  const [centralServerUrl, setCentralServerUrl] = useState(
+    defaultCentralServerUrl && defaultCentralServerUrl.startsWith('http') ? defaultCentralServerUrl : ''
+  );
   const [licenseKey, setLicenseKey] = useState('');
   const [machineName, setMachineName] = useState('');
+  const [cloudUser, setCloudUser] = useState<User | null>(null);
 
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -51,8 +60,13 @@ export function AuthGate({
   }, [bootstrapped]);
 
   useEffect(() => {
-    if (defaultCentralServerUrl && !centralServerUrl) {
+    return subscribeCloudAuth((u) => setCloudUser(u));
+  }, []);
+
+  useEffect(() => {
+    if (defaultCentralServerUrl && defaultCentralServerUrl.startsWith('http') && !centralServerUrl) {
       setCentralServerUrl(defaultCentralServerUrl);
+      setUseCustomUrl(true);
     }
   }, [defaultCentralServerUrl, centralServerUrl]);
 
@@ -62,21 +76,28 @@ export function AuthGate({
     setNotice('');
     setLoading(true);
     try {
-      const res = await apiFetch<{
-        joined: boolean;
-        hasSnapshot: boolean;
-        organizationName: string;
-        version: number;
-        bootstrapped: boolean;
-        branding: { businessName: string; businessLogo: string };
-      }>('/api/auth/join-organization', {
-        method: 'POST',
-        body: JSON.stringify({
-          centralServerUrl: centralServerUrl.trim(),
-          licenseKey: licenseKey.trim(),
-          machineName: machineName.trim() || undefined,
-        }),
-      });
+      const res =
+        useCustomUrl && centralServerUrl.trim()
+          ? await apiFetch<{
+              joined: boolean;
+              hasSnapshot: boolean;
+              organizationName: string;
+              version: number;
+              bootstrapped: boolean;
+              branding: { businessName: string; businessLogo: string };
+            }>('/api/auth/join-organization', {
+              method: 'POST',
+              body: JSON.stringify({
+                centralServerUrl: centralServerUrl.trim(),
+                licenseKey: licenseKey.trim(),
+                machineName: machineName.trim() || undefined,
+              }),
+            })
+          : await joinOrganizationViaFirebase({
+              licenseKey: licenseKey.trim(),
+              machineName: machineName.trim() || undefined,
+            });
+
       onOrganizationJoined?.({
         branding: res.branding,
         bootstrapped: res.bootstrapped,
@@ -94,7 +115,7 @@ export function AuthGate({
         );
       }
     } catch (err) {
-      setError((err as Error).message);
+      setError(formatCloudError(err));
     } finally {
       setLoading(false);
     }
@@ -276,17 +297,35 @@ export function AuthGate({
 
           {isBootstrapMode && setupTab === 'join' ? (
             <form onSubmit={handleJoinOrganization} className="mt-6 space-y-4">
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Central Hub URL</label>
-                <input
-                  type="url"
-                  required
-                  value={centralServerUrl}
-                  onChange={(e) => setCentralServerUrl(e.target.value)}
-                  placeholder="https://your-central-server.run.app"
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-emerald-600"
-                />
-              </div>
+              {!useCustomUrl && (
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 text-slate-700">
+                    <Cloud className="w-4 h-4 text-emerald-700 shrink-0" />
+                    <div>
+                      <div className="font-medium text-slate-900">Built-In Cloud Sync (No Server URL Needed)</div>
+                      <div className="text-[11px] text-slate-500">
+                        {cloudUser?.emailVerified
+                          ? `Connected as ${cloudUser.email}`
+                          : 'Sign in with Google when activating to pull your organisation database.'}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setError('');
+                      try {
+                        await signInWithGoogleCloud();
+                      } catch (err) {
+                        setError(formatCloudError(err));
+                      }
+                    }}
+                    className="px-2.5 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 rounded-md text-xs font-medium text-slate-800 cursor-pointer whitespace-nowrap"
+                  >
+                    {cloudUser?.emailVerified ? 'Switch Google Account' : 'Connect Google'}
+                  </button>
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
@@ -315,6 +354,20 @@ export function AuthGate({
                 />
               </div>
 
+              {useCustomUrl && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Custom Self-Hosted Hub URL</label>
+                  <input
+                    type="url"
+                    required
+                    value={centralServerUrl}
+                    onChange={(e) => setCentralServerUrl(e.target.value)}
+                    placeholder="https://your-central-server.run.app"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                  />
+                </div>
+              )}
+
               <button
                 type="submit"
                 disabled={loading}
@@ -323,6 +376,18 @@ export function AuthGate({
                 <CloudDownload className="w-4 h-4" />
                 <span>{loading ? 'Verifying Licence & Syncing Data...' : 'Activate Licence & Sync Data'}</span>
               </button>
+
+              <div className="text-center">
+                <button
+                  type="button"
+                  onClick={() => setUseCustomUrl((v) => !v)}
+                  className="text-[11px] text-slate-500 hover:text-slate-800 underline cursor-pointer"
+                >
+                  {useCustomUrl
+                    ? 'Use built-in Cloud Sync instead (no URL needed)'
+                    : 'Advanced: Use custom self-hosted hub URL instead'}
+                </button>
+              </div>
             </form>
           ) : (
             <form onSubmit={handleSubmit} className="mt-6 space-y-4">

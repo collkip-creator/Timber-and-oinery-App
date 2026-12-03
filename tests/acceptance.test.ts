@@ -731,3 +731,149 @@ test('Test 12: Central Licensing, Multi-Machine User & Data Sync, Offline Merge 
   }
 });
 
+test('Test 13: Zero-URL Cloud Sync Bridge Hydrates Fresh Machine, Merges Offline Edits & Enforces Remote Revocation', () => {
+  const dirOwner = fs.mkdtempSync(path.join(os.tmpdir(), 'timber-erp-cloud-owner-'));
+  const dirA = fs.mkdtempSync(path.join(os.tmpdir(), 'timber-erp-cloud-a-'));
+  const dirB = fs.mkdtempSync(path.join(os.tmpdir(), 'timber-erp-cloud-b-'));
+
+  const ownerDb = openDatabase(path.join(dirOwner, 'owner.db'));
+  const dbA = openDatabase(path.join(dirA, 'pc_a.db'));
+  const dbB = openDatabase(path.join(dirB, 'pc_b.db'));
+
+  try {
+    // 1. Owner issues an organisation licence key (no self-hosted URL needed)
+    const ownerActor = { id: null, username: 'cloud-owner' };
+    const claim = licensing.claimOwnerAuthority(ownerDb, ownerActor, {
+      ownerEmail: 'owner@cloudsync.co.ke',
+      passcode: 'CloudOwnerPass88!',
+    });
+    const ownerSession = licensing.getOwnerSession(claim.ownerToken)!;
+    const issued = licensing.issueOwnerLicense(ownerDb, ownerSession, ownerActor, {
+      installationId: '*',
+      multiMachine: true,
+      licenseeName: 'Highland Cloud Timber',
+      plan: 'ENTERPRISE',
+      maxUsers: 25,
+      maxMachines: 5,
+      expiresAt: '2099-12-31',
+      applyImmediately: false,
+    });
+    const payload = JSON.parse(
+      Buffer.from(issued.licenseKey.split('.')[1], 'base64url').toString('utf8')
+    ) as { organizationId: string };
+
+    // 2. Machine A registers locally (works offline) and adds stock
+    const regA = bootstrapFirstAdmin(dbA, {
+      businessName: 'Highland Cloud Timber',
+      businessLocation: 'Thika',
+      businessPhone: '+254 733 000 111',
+      username: 'cloud_admin',
+      fullName: 'Cloud Admin',
+      password: 'CloudPassword123!',
+    });
+    const actorA = { id: regA.user.id, username: regA.user.username, permissions: regA.user.permissions };
+    const cyp = dbA.prepare("SELECT id FROM timber_species WHERE name = 'Cypress'").get() as { id: number };
+    const d2x2 = dbA.prepare("SELECT id FROM timber_dimensions WHERE label = '2 × 2'").get() as { id: number };
+    const sup = timber.upsertSupplier(dbA, actorA, { name: 'Karura Sawmills', phone: '+254700112233' }) as { id: number };
+    timber.createPurchase(dbA, actorA, {
+      supplierId: sup.id,
+      invoiceNo: 'INV-CLOUD-01',
+      confirmImmediately: true,
+      paidKes: 12000,
+      lines: [{ speciesId: cyp.id, dimensionId: d2x2.id, lengthFt: 10, pieces: 15, unitCostPerFt: 80 }],
+    });
+
+    licensing.pinCentralPublicKeyIfUnset(dbA, claim.publicKeyPem);
+    licensing.activateLicenseKey(dbA, actorA, issued.licenseKey);
+    const ctxA = sync.getCloudSyncContext(dbA);
+    assert.equal(ctxA.organizationId, payload.organizationId);
+    assert.equal(ctxA.syncStatus.isConfigured, true);
+
+    const exportedV1 = sync.exportOrganizationSnapshot(dbA);
+    sync.markCloudSyncCompleted(dbA, { organizationId: payload.organizationId, version: 1, status: 'SYNCED' });
+
+    // 3. Fresh Machine B joins via zero-URL Cloud Sync commit helper -> receives users + stock
+    const joinedB = sync.commitCloudJoinSnapshot(dbB, {
+      licenseKey: issued.licenseKey,
+      ownerPublicKeyPem: claim.publicKeyPem,
+      organizationId: payload.organizationId,
+      organizationName: 'Highland Cloud Timber',
+      machineName: 'Branch PC B',
+      version: 1,
+      snapshot: exportedV1.snapshot,
+      mode: 'REPLACE',
+    });
+    assert.equal(joinedB.joined, true);
+    assert.equal(joinedB.bootstrapped, true);
+    assert.equal(joinedB.syncStatus.centralServerUrl, 'firebase://cloud');
+
+    const loginB = loginUser(dbB, { username: 'cloud_admin', password: 'CloudPassword123!' });
+    assert.equal(loginB.user.username, 'cloud_admin');
+
+    // 4. Machine B works offline (creates a sale) then merges remote v2 snapshot from Machine A cleanly
+    const actorB = { id: loginB.user.id, username: loginB.user.username, permissions: loginB.user.permissions };
+    timber.createTimberSale(dbB, actorB, {
+      paymentMethod: 'Cash',
+      lines: [
+        {
+          sourceType: 'RAW_LOT',
+          speciesId: cyp.id,
+          dimensionId: d2x2.id,
+          stockLengthFt: 10,
+          lengthSoldFt: 10,
+          pieces: 2,
+          sellingPricePerFt: 120,
+        },
+      ],
+    });
+    timber.createTimberSale(dbA, actorA, {
+      paymentMethod: 'M-Pesa',
+      lines: [
+        {
+          sourceType: 'RAW_LOT',
+          speciesId: cyp.id,
+          dimensionId: d2x2.id,
+          stockLengthFt: 10,
+          lengthSoldFt: 10,
+          pieces: 3,
+          sellingPricePerFt: 120,
+        },
+      ],
+    });
+    const exportedV2 = sync.exportOrganizationSnapshot(dbA);
+    sync.applyCloudSnapshotFromRemote(dbB, {
+      snapshot: exportedV2.snapshot,
+      version: 2,
+      mode: 'MERGE',
+      organizationId: payload.organizationId,
+    });
+    const mergedSalesCountB = (dbB.prepare('SELECT COUNT(*) AS cnt FROM timber_sales').get() as { cnt: number }).cnt;
+    assert.equal(mergedSalesCountB, 2);
+
+    // 5. Remote SUSPENDED & REVOKED status caches offline cleanly
+    const suspendedRes = sync.applyCloudVerifyAndCache(dbB, {
+      status: 'SUSPENDED',
+      reason: 'Invoice overdue in cloud console',
+      organizationId: payload.organizationId,
+    });
+    assert.equal(suspendedRes.licenseStatus.status, 'SUSPENDED');
+    assert.equal(suspendedRes.licenseStatus.isOperational, false);
+
+    const revokedRes = sync.applyCloudVerifyAndCache(dbB, {
+      status: 'REVOKED',
+      reason: 'Licence revoked in cloud fleet console',
+      organizationId: payload.organizationId,
+    });
+    assert.equal(revokedRes.licenseStatus.status, 'REVOKED');
+    assert.equal(revokedRes.licenseStatus.isOperational, false);
+  } finally {
+    ownerDb.close();
+    dbA.close();
+    dbB.close();
+    fs.rmSync(dirOwner, { recursive: true, force: true });
+    fs.rmSync(dirA, { recursive: true, force: true });
+    fs.rmSync(dirB, { recursive: true, force: true });
+  }
+});
+
+

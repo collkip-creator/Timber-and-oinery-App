@@ -30,6 +30,8 @@ import {
   syncTauriBackendDiagnostics,
   type TauriBackendDiagnostics,
 } from './lib/api.ts';
+import { subscribeCloudAuth } from './lib/firebase.ts';
+import { syncNowViaFirebase } from './lib/firebaseSync.ts';
 import type { AuthUser, LicenseStatusSummary, NavSectionId, SyncStatusSummary } from './types/erp.ts';
 import { DashboardView } from './views/DashboardView.tsx';
 import { TimberCatalogueView } from './views/TimberCatalogueView.tsx';
@@ -86,8 +88,15 @@ export default function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [licenseStatus, setLicenseStatus] = useState<LicenseStatusSummary | null>(null);
   const [syncStatus, setSyncStatus] = useState<SyncStatusSummary | null>(null);
+  const [cloudUid, setCloudUid] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<NavSectionId>('dashboard');
   const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  useEffect(() => {
+    return subscribeCloudAuth((u) => {
+      setCloudUid(u && u.emailVerified ? u.uid : null);
+    });
+  }, []);
 
   const checkAuthStatus = async (retries = 25) => {
     setBootError('');
@@ -155,6 +164,19 @@ export default function App() {
         .then((res) => {
           setSyncStatus(res.syncStatus);
           setLicenseStatus(res.licenseStatus);
+          const usesHttp = Boolean(
+            res.syncStatus.centralServerUrl && res.syncStatus.centralServerUrl.startsWith('http')
+          );
+          if (!usesHttp && res.licenseStatus.hasSignedKey && cloudUid && navigator.onLine) {
+            void syncNowViaFirebase({ interactive: false })
+              .then((syncRes) => {
+                setSyncStatus(syncRes.syncStatus);
+                setLicenseStatus(syncRes.licenseStatus);
+              })
+              .catch(() => {
+                // Keep offline queue safely
+              });
+          }
         })
         .catch(() => {
           apiFetch<LicenseStatusSummary>('/api/license/status')
@@ -164,8 +186,13 @@ export default function App() {
     };
     refreshMeta();
     const timer = setInterval(refreshMeta, 30 * 1000);
-    return () => clearInterval(timer);
-  }, [user]);
+    const onOnline = () => refreshMeta();
+    window.addEventListener('online', onOnline);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [user, cloudUid]);
 
   if (!bootChecked) {
     return (
@@ -379,7 +406,11 @@ export default function App() {
                     ? 'text-amber-700'
                     : 'text-slate-600'
                 }`}
-                title={syncStatus.centralServerUrl}
+                title={
+                  syncStatus.centralServerUrl === 'firebase://cloud' || !syncStatus.centralServerUrl
+                    ? 'Built-In Cloud Sync (Firebase)'
+                    : syncStatus.centralServerUrl
+                }
               >
                 {syncStatus.lastSyncStatus === 'OFFLINE'
                   ? `Offline (${syncStatus.pendingChanges} queued)`

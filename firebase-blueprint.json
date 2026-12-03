@@ -1,0 +1,339 @@
+{
+  "entities": {
+    "Organization": {
+      "title": "Organization",
+      "description": "Central organisation licence state and snapshot pointer for multi-machine desktop sync.",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "licenseId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "licenseKey": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 2500
+        },
+        "ownerPublicKeyPem": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "organizationName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 150
+        },
+        "plan": {
+          "type": "string",
+          "enum": ["TRIAL", "STANDARD", "PRO_YARD", "ENTERPRISE"],
+          "maxLength": 24
+        },
+        "maxUsers": {
+          "type": "integer"
+        },
+        "maxMachines": {
+          "type": "integer"
+        },
+        "expiresAt": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ACTIVE", "SUSPENDED", "REVOKED"],
+          "maxLength": 16
+        },
+        "statusReason": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "snapshotVersion": {
+          "type": "integer"
+        },
+        "snapshotHash": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "chunkCount": {
+          "type": "integer"
+        },
+        "activeMachineCount": {
+          "type": "integer"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedByInstallationId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "organizationId",
+        "ownerUid",
+        "licenseId",
+        "licenseKey",
+        "ownerPublicKeyPem",
+        "organizationName",
+        "plan",
+        "maxUsers",
+        "maxMachines",
+        "expiresAt",
+        "status",
+        "statusReason",
+        "snapshotVersion",
+        "snapshotHash",
+        "chunkCount",
+        "activeMachineCount",
+        "updatedByUid",
+        "updatedByInstallationId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OrganizationMember": {
+      "title": "OrganizationMember",
+      "description": "Authorized cloud sync identity belonging to an organisation.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "organizationId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["OWNER", "MEMBER"],
+          "maxLength": 16
+        },
+        "licenseProof": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 2500
+        },
+        "installationId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "organizationId",
+        "role",
+        "licenseProof",
+        "installationId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OrganizationMachine": {
+      "title": "OrganizationMachine",
+      "description": "Registered Windows or web workstation seat under an organisation licence.",
+      "type": "object",
+      "properties": {
+        "installationId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "organizationId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orgOwnerUid": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "registeredByUid": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "licenseId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "machineName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ACTIVE", "DISABLED"],
+          "maxLength": 16
+        },
+        "lastSyncedVersion": {
+          "type": "integer"
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "installationId",
+        "organizationId",
+        "orgOwnerUid",
+        "registeredByUid",
+        "licenseId",
+        "machineName",
+        "status",
+        "lastSyncedVersion",
+        "lastSeenAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SnapshotChunk": {
+      "title": "SnapshotChunk",
+      "description": "Immutable versioned chunk of an organisation SQLite snapshot kept under 500 KB per Firestore doc.",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "version": {
+          "type": "integer"
+        },
+        "chunkIndex": {
+          "type": "integer"
+        },
+        "totalChunks": {
+          "type": "integer"
+        },
+        "snapshotHash": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 128
+        },
+        "payloadChunk": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500000
+        },
+        "uploadedByUid": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "organizationId",
+        "version",
+        "chunkIndex",
+        "totalChunks",
+        "snapshotHash",
+        "payloadChunk",
+        "uploadedByUid",
+        "createdAt"
+      ]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Trusted App Owner administrator registry document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Trusted App Owner admin UID markers."
+    },
+    "/organizations/{organizationId}": {
+      "schema": { "$ref": "#/entities/Organization" },
+      "description": "Central organisation licence metadata, active machine counter, and current snapshot pointer."
+    },
+    "/organizations/{organizationId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/OrganizationMember" },
+      "description": "Authorized Firebase users who proved possession of the signed organisation licence key."
+    },
+    "/organizations/{organizationId}/machines/{installationId}": {
+      "schema": { "$ref": "#/entities/OrganizationMachine" },
+      "description": "Registered Windows desktop / workstation seats for seat-limit enforcement and remote disable."
+    },
+    "/organizations/{organizationId}/snapshot_chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/SnapshotChunk" },
+      "description": "Chunked SQLite organisation snapshot parts indexed deterministically by version and chunk index."
+    }
+  }
+}

@@ -13,7 +13,15 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import type { User } from 'firebase/auth';
 import { apiFetch, getAuthToken, isSafeImageDataUrl, resolveApiUrl } from '../lib/api.ts';
+import {
+  formatCloudError,
+  signInWithGoogleCloud,
+  signOutGoogleCloud,
+  subscribeCloudAuth,
+} from '../lib/firebase.ts';
+import { syncNowViaFirebase } from '../lib/firebaseSync.ts';
 import { OwnerLicenseConsoleModal } from '../components/OwnerLicenseConsoleModal.tsx';
 import type { LicenseStatusSummary, SyncStatusSummary } from '../types/erp.ts';
 
@@ -35,6 +43,8 @@ export function AdminAndSettingsView({
   const [backups, setBackups] = useState<Array<{ filename: string; sizeBytes: number; modifiedAt: string }>>([]);
   const [licenseStatus, setLicenseStatus] = useState<LicenseStatusSummary | null>(null);
   const [syncStatus, setSyncStatus] = useState<SyncStatusSummary | null>(null);
+  const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [showCustomUrl, setShowCustomUrl] = useState(false);
   const [centralUrlInput, setCentralUrlInput] = useState('');
   const [machineNameInput, setMachineNameInput] = useState('');
   const [syncBusy, setSyncBusy] = useState(false);
@@ -45,6 +55,10 @@ export function AdminAndSettingsView({
   const [newUser, setNewUser] = useState({ username: '', fullName: '', email: '', roleId: '', password: '' });
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+
+  useEffect(() => {
+    return subscribeCloudAuth((u) => setCloudUser(u));
+  }, []);
 
   const loadUsers = async () => {
     try {
@@ -81,7 +95,10 @@ export function AdminAndSettingsView({
       }
       if (syncRes?.syncStatus) {
         setSyncStatus(syncRes.syncStatus);
-        setCentralUrlInput(syncRes.syncStatus.centralServerUrl || '');
+        const storedUrl = syncRes.syncStatus.centralServerUrl || '';
+        const isHttp = storedUrl.startsWith('http');
+        setCentralUrlInput(isHttp ? storedUrl : '');
+        setShowCustomUrl(isHttp);
         setMachineNameInput(syncRes.syncStatus.machineName || '');
         onSyncUpdated?.(syncRes.syncStatus);
       }
@@ -99,12 +116,13 @@ export function AdminAndSettingsView({
     setError('');
     setSuccess('');
     try {
+      const targetUrl = showCustomUrl && centralUrlInput.trim() ? centralUrlInput.trim() : 'firebase://cloud';
       const res = await apiFetch<{ syncStatus: SyncStatusSummary; licenseStatus: LicenseStatusSummary }>(
         '/api/sync/config',
         {
           method: 'PUT',
           body: JSON.stringify({
-            centralServerUrl: centralUrlInput,
+            centralServerUrl: targetUrl,
             machineName: machineNameInput,
           }),
         }
@@ -113,7 +131,7 @@ export function AdminAndSettingsView({
       setLicenseStatus(res.licenseStatus);
       onSyncUpdated?.(res.syncStatus);
       onLicenseUpdated?.(res.licenseStatus);
-      setSuccess('Central licensing & sync server configuration saved.');
+      setSuccess('Cloud sync configuration saved.');
     } catch (err) {
       setError((err as Error).message);
     }
@@ -124,30 +142,34 @@ export function AdminAndSettingsView({
     setSuccess('');
     setSyncBusy(true);
     try {
-      const res = await apiFetch<{
-        ok: boolean;
-        offline: boolean;
-        message: string;
-        syncStatus: SyncStatusSummary;
-        licenseStatus: LicenseStatusSummary;
-      }>('/api/sync/now', {
-        method: 'POST',
-        body: JSON.stringify({
-          centralServerUrl: centralUrlInput.trim() || undefined,
-        }),
-      });
+      const usesHttp = showCustomUrl && centralUrlInput.trim().startsWith('http');
+      const res = usesHttp
+        ? await apiFetch<{
+            ok: boolean;
+            offline: boolean;
+            message: string;
+            syncStatus: SyncStatusSummary;
+            licenseStatus: LicenseStatusSummary;
+          }>('/api/sync/now', {
+            method: 'POST',
+            body: JSON.stringify({
+              centralServerUrl: centralUrlInput.trim(),
+            }),
+          })
+        : await syncNowViaFirebase({ interactive: true });
+
       setSyncStatus(res.syncStatus);
       setLicenseStatus(res.licenseStatus);
       onSyncUpdated?.(res.syncStatus);
       onLicenseUpdated?.(res.licenseStatus);
-      if (res.offline) {
+      if (res.offline || !res.ok) {
         setError(res.message);
       } else {
         setSuccess(res.message);
         await loadSettings();
       }
     } catch (err) {
-      setError((err as Error).message);
+      setError(formatCloudError(err));
     } finally {
       setSyncBusy(false);
     }
@@ -165,6 +187,16 @@ export function AdminAndSettingsView({
       setLicenseStatus(updated);
       setLicenseKeyInput('');
       onLicenseUpdated?.(updated);
+      await loadSettings();
+      if (cloudUser?.emailVerified && !(showCustomUrl && centralUrlInput.trim().startsWith('http'))) {
+        try {
+          const syncRes = await syncNowViaFirebase({ interactive: false });
+          setSyncStatus(syncRes.syncStatus);
+          onSyncUpdated?.(syncRes.syncStatus);
+        } catch {
+          // Will sync on next automatic pass
+        }
+      }
       setSuccess(`Licence ${updated.licenseId} activated (${updated.plan}, ${updated.maxUsers} users / ${updated.maxMachines} machines).`);
     } catch (err) {
       setError((err as Error).message);
@@ -673,17 +705,17 @@ export function AdminAndSettingsView({
         </div>
       </div>
 
-      {/* Central Licensing & Multi-Machine Cloud Sync */}
+      {/* Built-In Cloud Licensing & Multi-Machine Organisation Sync (Zero Central URL) */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
           <div>
             <h3 className="font-display text-base font-semibold text-slate-900 flex items-center gap-2">
               <Cloud className="w-4 h-4 text-emerald-700" />
-              <span>Central Licensing &amp; Multi-Machine Organisation Sync</span>
+              <span>Cloud Licensing &amp; Multi-Machine Organisation Sync</span>
             </h3>
             <p className="text-xs text-slate-500">
-              Verify licence validity online, share one organisation licence across multiple PCs, and automatically sync
-              users and operations when back online.
+              Built-in cloud sync (no server URL required). Work 100% offline on local SQLite and automatically sync
+              licences, user accounts, and inventory across machines when online.
             </p>
           </div>
           <button
@@ -699,16 +731,59 @@ export function AdminAndSettingsView({
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           <form onSubmit={handleSaveSyncConfig} className="lg:col-span-6 space-y-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Central Licensing &amp; Sync Hub URL</label>
-              <input
-                type="url"
-                value={centralUrlInput}
-                onChange={(e) => setCentralUrlInput(e.target.value)}
-                placeholder="https://your-central-server.run.app"
-                className="w-full px-3 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
-              />
-            </div>
+            {!showCustomUrl && (
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div>
+                  <div className="font-medium text-slate-900">Built-In Firebase Cloud Sync</div>
+                  <div className="text-[11px] text-slate-500">
+                    {cloudUser?.emailVerified
+                      ? `Connected as ${cloudUser.email}`
+                      : 'Sign in with Google to enable automatic multi-machine sync'}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  {cloudUser?.emailVerified ? (
+                    <button
+                      type="button"
+                      onClick={() => void signOutGoogleCloud()}
+                      className="px-2.5 py-1.5 border border-slate-300 bg-white hover:bg-slate-100 rounded text-xs text-slate-700 cursor-pointer"
+                    >
+                      Disconnect
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setError('');
+                        try {
+                          await signInWithGoogleCloud();
+                          setSuccess('Connected Google account for automatic Cloud Sync.');
+                        } catch (err) {
+                          setError(formatCloudError(err));
+                        }
+                      }}
+                      className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded text-xs font-medium cursor-pointer"
+                    >
+                      Connect Google Sync
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {showCustomUrl && (
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Custom Self-Hosted Hub URL</label>
+                <input
+                  type="url"
+                  value={centralUrlInput}
+                  onChange={(e) => setCentralUrlInput(e.target.value)}
+                  placeholder="https://your-central-server.run.app"
+                  className="w-full px-3 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">This Machine Name</label>
@@ -723,7 +798,19 @@ export function AdminAndSettingsView({
                 type="submit"
                 className="px-4 py-2 border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs font-medium rounded-lg cursor-pointer whitespace-nowrap shrink-0"
               >
-                Save Sync Configuration
+                Save Machine Settings
+              </button>
+            </div>
+
+            <div>
+              <button
+                type="button"
+                onClick={() => setShowCustomUrl((v) => !v)}
+                className="text-[11px] text-slate-500 hover:text-slate-800 underline cursor-pointer"
+              >
+                {showCustomUrl
+                  ? 'Switch to built-in Cloud Sync (no URL needed)'
+                  : 'Advanced: Configure a custom self-hosted hub URL'}
               </button>
             </div>
           </form>

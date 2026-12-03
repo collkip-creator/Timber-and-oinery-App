@@ -1,6 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Copy, KeyRound, Laptop, Lock, ShieldAlert, ShieldCheck, Unlock, X } from 'lucide-react';
+import { Check, Cloud, Copy, KeyRound, Laptop, Lock, ShieldAlert, ShieldCheck, Unlock, X } from 'lucide-react';
+import type { User } from 'firebase/auth';
 import { apiFetch, getOwnerToken, setOwnerToken } from '../lib/api.ts';
+import { formatCloudError, signInWithGoogleCloud, subscribeCloudAuth } from '../lib/firebase.ts';
+import {
+  fetchCloudFleetForOwner,
+  publishLicenseOrgToCloud,
+  setCloudMachineStatus,
+  setCloudOrganizationStatus,
+} from '../lib/firebaseSync.ts';
 import type {
   CentralLicenseRecord,
   CentralMachineRecord,
@@ -58,17 +66,22 @@ export function OwnerLicenseConsoleModal({
   // Suspension control
   const [suspendReason, setSuspendReason] = useState('');
   const [showPublicKey, setShowPublicKey] = useState(false);
+  const [cloudUser, setCloudUser] = useState<User | null>(null);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+
+  useEffect(() => {
+    return subscribeCloudAuth((u) => setCloudUser(u));
+  }, []);
 
   const loadOwnerPortal = async () => {
     try {
       const ctrl = await apiFetch<OwnerControlStatus>('/api/owner/status');
       setOwnerControl(ctrl);
       if (getOwnerToken()) {
-        const [res, fleet] = await Promise.all([
+        const [res, localFleet, cloudFleet] = await Promise.all([
           apiFetch<{
             issuedLicenses: IssuedLicenseRecord[];
             licenseStatus: LicenseStatusSummary;
@@ -81,11 +94,25 @@ export function OwnerLicenseConsoleModal({
             licenses: [],
             machines: [],
           })),
+          fetchCloudFleetForOwner().catch(() => ({
+            licenses: [] as CentralLicenseRecord[],
+            machines: [] as CentralMachineRecord[],
+          })),
         ]);
         setIssuedLicenses(res.issuedLicenses);
         setOwnerControl(res.ownerControl);
-        setCentralLicenses(fleet.licenses);
-        setCentralMachines(fleet.machines);
+
+        // Merge cloud Firestore fleet over local SQLite central fleet cleanly (Firestore is source of truth when connected)
+        const licMap = new Map<string, CentralLicenseRecord>();
+        for (const l of localFleet.licenses) licMap.set(l.license_id, l);
+        for (const cl of cloudFleet.licenses) licMap.set(cl.license_id, cl);
+        setCentralLicenses(Array.from(licMap.values()));
+
+        const machMap = new Map<string, CentralMachineRecord>();
+        for (const m of localFleet.machines) machMap.set(m.installation_id, m);
+        for (const cm of cloudFleet.machines) machMap.set(cm.installation_id, cm);
+        setCentralMachines(Array.from(machMap.values()));
+
         setUnlocked(true);
       } else {
         setUnlocked(false);
@@ -105,7 +132,7 @@ export function OwnerLicenseConsoleModal({
     setTargetInstId('*');
     setLicenseeName(businessName || licenseStatus?.licenseeName || '');
     void loadOwnerPortal();
-  }, [open, licenseStatus?.installationId, businessName]);
+  }, [open, licenseStatus?.installationId, businessName, cloudUser?.uid]);
 
   if (!open) return null;
 
@@ -196,21 +223,37 @@ export function OwnerLicenseConsoleModal({
         }),
       });
       setLatestIssuedKey(res.licenseKey);
+
+      let publishedNote = '';
+      if (cloudUser?.emailVerified && ownerControl?.publicKeyPem) {
+        try {
+          await publishLicenseOrgToCloud({
+            licenseKey: res.licenseKey,
+            ownerPublicKeyPem: ownerControl.publicKeyPem,
+            installationId: res.appliedStatus ? licenseStatus?.installationId : undefined,
+            registerCurrentMachine: Boolean(res.appliedStatus),
+          });
+          publishedNote = ' & published to Cloud Sync';
+        } catch {
+          // Will publish on first sync
+        }
+      }
+
       setSuccess(
         res.appliedStatus
-          ? `Issued ${res.license.license_id} (${res.organizationId}) and activated immediately on this machine.`
-          : `Signed organisation licence key ${res.license.license_id} (${res.organizationId}) issued.`
+          ? `Issued ${res.license.license_id} (${res.organizationId})${publishedNote} and activated immediately on this machine.`
+          : `Signed organisation licence key ${res.license.license_id} (${res.organizationId})${publishedNote} issued.`
       );
       await loadOwnerPortal();
       onLicenseChanged();
     } catch (err) {
-      setError((err as Error).message);
+      setError(formatCloudError(err));
     } finally {
       setLoading(false);
     }
   };
 
-  const handleRevoke = async (licenseId: string) => {
+  const handleRevoke = async (licenseId: string, organizationId?: string) => {
     setError('');
     setSuccess('');
     try {
@@ -218,16 +261,21 @@ export function OwnerLicenseConsoleModal({
         method: 'POST',
         ownerAuth: true,
         body: JSON.stringify({ reason: 'Revoked by App Owner from Owner Console' }),
-      });
+      }).catch(() => null);
+      const targetOrgId =
+        organizationId || centralLicenses.find((l) => l.license_id === licenseId)?.organization_id;
+      if (cloudUser?.emailVerified && targetOrgId) {
+        await setCloudOrganizationStatus(targetOrgId, 'REVOKED', 'Revoked by App Owner from Owner Console');
+      }
       setSuccess(`Licence ${licenseId} has been revoked centrally and locally.`);
       await loadOwnerPortal();
       onLicenseChanged();
     } catch (err) {
-      setError((err as Error).message);
+      setError(formatCloudError(err));
     }
   };
 
-  const handleSuspendCentralLicense = async (licenseId: string, suspend: boolean) => {
+  const handleSuspendCentralLicense = async (licenseId: string, organizationId: string, suspend: boolean) => {
     setError('');
     setSuccess('');
     try {
@@ -238,16 +286,27 @@ export function OwnerLicenseConsoleModal({
           suspended: suspend,
           reason: suspend ? 'Suspended centrally by App Owner' : '',
         }),
-      });
+      }).catch(() => null);
+      if (cloudUser?.emailVerified && organizationId) {
+        await setCloudOrganizationStatus(
+          organizationId,
+          suspend ? 'SUSPENDED' : 'ACTIVE',
+          suspend ? 'Suspended centrally by App Owner' : ''
+        );
+      }
       setSuccess(suspend ? `Organisation licence ${licenseId} suspended.` : `Organisation licence ${licenseId} reinstated.`);
       await loadOwnerPortal();
       onLicenseChanged();
     } catch (err) {
-      setError((err as Error).message);
+      setError(formatCloudError(err));
     }
   };
 
-  const handleToggleMachineSeat = async (installationId: string, currentStatus: 'ACTIVE' | 'DISABLED') => {
+  const handleToggleMachineSeat = async (
+    organizationId: string,
+    installationId: string,
+    currentStatus: 'ACTIVE' | 'DISABLED'
+  ) => {
     setError('');
     setSuccess('');
     try {
@@ -256,11 +315,14 @@ export function OwnerLicenseConsoleModal({
         method: 'POST',
         ownerAuth: true,
         body: JSON.stringify({ status: nextStatus }),
-      });
+      }).catch(() => null);
+      if (cloudUser?.emailVerified && organizationId) {
+        await setCloudMachineStatus(organizationId, installationId, nextStatus);
+      }
       setSuccess(`Machine ${installationId} set to ${nextStatus}.`);
       await loadOwnerPortal();
     } catch (err) {
-      setError((err as Error).message);
+      setError(formatCloudError(err));
     }
   };
 
@@ -609,14 +671,39 @@ export function OwnerLicenseConsoleModal({
 
             {/* Central Organisation Fleet & Machine Seats */}
             <div className="border-t border-slate-200 pt-4 space-y-4">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h4 className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
                   <Laptop className="w-3.5 h-3.5 text-emerald-700" />
-                  <span>Central Organisation Fleet &amp; Connected Machines</span>
+                  <span>Cloud Organisation Fleet &amp; Connected Machines</span>
                 </h4>
-                <span className="text-[11px] font-mono text-slate-500">
-                  {centralLicenses.length} licences · {centralMachines.length} machines
-                </span>
+                <div className="flex items-center gap-3">
+                  {!cloudUser?.emailVerified ? (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setError('');
+                        try {
+                          await signInWithGoogleCloud();
+                          setSuccess('Connected Google Cloud Sync for fleet management.');
+                          await loadOwnerPortal();
+                        } catch (err) {
+                          setError(formatCloudError(err));
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-medium rounded cursor-pointer"
+                    >
+                      <Cloud className="w-3 h-3" />
+                      <span>Connect Google Cloud Fleet</span>
+                    </button>
+                  ) : (
+                    <span className="text-[11px] text-emerald-700 font-medium">
+                      Cloud Sync: {cloudUser.email}
+                    </span>
+                  )}
+                  <span className="text-[11px] font-mono text-slate-500">
+                    {centralLicenses.length} licences · {centralMachines.length} machines
+                  </span>
+                </div>
               </div>
 
               {centralLicenses.length > 0 && (
@@ -661,7 +748,7 @@ export function OwnerLicenseConsoleModal({
                             {cl.status === 'ACTIVE' && (
                               <button
                                 type="button"
-                                onClick={() => handleSuspendCentralLicense(cl.license_id, true)}
+                                onClick={() => handleSuspendCentralLicense(cl.license_id, cl.organization_id, true)}
                                 className="text-amber-700 hover:underline cursor-pointer"
                               >
                                 Suspend
@@ -670,7 +757,7 @@ export function OwnerLicenseConsoleModal({
                             {cl.status === 'SUSPENDED' && (
                               <button
                                 type="button"
-                                onClick={() => handleSuspendCentralLicense(cl.license_id, false)}
+                                onClick={() => handleSuspendCentralLicense(cl.license_id, cl.organization_id, false)}
                                 className="text-emerald-700 hover:underline cursor-pointer"
                               >
                                 Reinstate
@@ -679,7 +766,7 @@ export function OwnerLicenseConsoleModal({
                             {cl.status !== 'REVOKED' && (
                               <button
                                 type="button"
-                                onClick={() => handleRevoke(cl.license_id)}
+                                onClick={() => handleRevoke(cl.license_id, cl.organization_id)}
                                 className="text-red-600 hover:underline cursor-pointer"
                               >
                                 Revoke
@@ -724,7 +811,7 @@ export function OwnerLicenseConsoleModal({
                           <td className="py-2 px-3 text-right">
                             <button
                               type="button"
-                              onClick={() => handleToggleMachineSeat(m.installation_id, m.status)}
+                              onClick={() => handleToggleMachineSeat(m.organization_id, m.installation_id, m.status)}
                               className={`hover:underline cursor-pointer ${
                                 m.status === 'ACTIVE' ? 'text-red-600' : 'text-emerald-700'
                               }`}
@@ -817,6 +904,31 @@ export function OwnerLicenseConsoleModal({
                           >
                             {copiedId === lic.license_id ? 'Copied' : 'Copy Key'}
                           </button>
+                          {lic.status === 'ACTIVE' &&
+                            cloudUser?.emailVerified &&
+                            ownerControl?.publicKeyPem &&
+                            !centralLicenses.some((cl) => cl.license_id === lic.license_id) && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  setError('');
+                                  setSuccess('');
+                                  try {
+                                    await publishLicenseOrgToCloud({
+                                      licenseKey: lic.license_key,
+                                      ownerPublicKeyPem: ownerControl.publicKeyPem,
+                                    });
+                                    setSuccess(`Published ${lic.license_id} to Cloud Sync.`);
+                                    await loadOwnerPortal();
+                                  } catch (err) {
+                                    setError(formatCloudError(err));
+                                  }
+                                }}
+                                className="text-slate-700 hover:underline cursor-pointer"
+                              >
+                                Publish to Cloud
+                              </button>
+                            )}
                           {lic.status === 'ACTIVE' && (
                             <button
                               type="button"

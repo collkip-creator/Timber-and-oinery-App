@@ -1,0 +1,350 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 2 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdminToken() {
+      return isVerifiedUser() && request.auth.token.email == 'collkip@gmail.com';
+    }
+
+    function isAdmin() {
+      return isAdminToken() || (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isOrgOwner(organizationId) {
+      return isVerifiedUser() &&
+        get(/databases/$(database)/documents/organizations/$(organizationId)).data.ownerUid == request.auth.uid;
+    }
+
+    function isOrgMember(organizationId) {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/organizations/$(organizationId)/members/$(request.auth.uid));
+    }
+
+    function isValidOrganization(data, organizationId) {
+      return data.keys().hasAll([
+          'organizationId', 'ownerUid', 'licenseId', 'licenseKey', 'ownerPublicKeyPem',
+          'organizationName', 'plan', 'maxUsers', 'maxMachines', 'expiresAt',
+          'status', 'statusReason', 'snapshotVersion', 'snapshotHash', 'chunkCount',
+          'activeMachineCount', 'updatedByUid', 'updatedByInstallationId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'organizationId', 'ownerUid', 'licenseId', 'licenseKey', 'ownerPublicKeyPem',
+          'organizationName', 'plan', 'maxUsers', 'maxMachines', 'expiresAt',
+          'status', 'statusReason', 'snapshotVersion', 'snapshotHash', 'chunkCount',
+          'activeMachineCount', 'updatedByUid', 'updatedByInstallationId', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.organizationId) &&
+        data.organizationId == organizationId &&
+        isValidId(data.ownerUid) &&
+        isValidId(data.licenseId) &&
+        data.licenseKey is string && data.licenseKey.size() >= 20 && data.licenseKey.size() <= 2500 &&
+        data.ownerPublicKeyPem is string && data.ownerPublicKeyPem.size() <= 1000 &&
+        data.organizationName is string && data.organizationName.size() >= 2 && data.organizationName.size() <= 150 &&
+        data.plan in ['TRIAL', 'STANDARD', 'PRO_YARD', 'ENTERPRISE'] &&
+        data.maxUsers is int && data.maxUsers >= 1 && data.maxUsers <= 1000 &&
+        data.maxMachines is int && data.maxMachines >= 1 && data.maxMachines <= 500 &&
+        data.expiresAt is string && data.expiresAt.size() <= 32 &&
+        data.status in ['ACTIVE', 'SUSPENDED', 'REVOKED'] &&
+        data.statusReason is string && data.statusReason.size() <= 300 &&
+        data.snapshotVersion is int && data.snapshotVersion >= 0 &&
+        data.snapshotHash is string && data.snapshotHash.size() <= 128 &&
+        data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 200 &&
+        data.activeMachineCount is int && data.activeMachineCount >= 0 && data.activeMachineCount <= 500 &&
+        isValidId(data.updatedByUid) &&
+        data.updatedByInstallationId is string && data.updatedByInstallationId.size() <= 64 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMember(data, organizationId, memberUid) {
+      return data.keys().hasAll([
+          'uid', 'organizationId', 'role', 'licenseProof', 'installationId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'organizationId', 'role', 'licenseProof', 'installationId', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.uid == memberUid &&
+        isValidId(data.organizationId) &&
+        data.organizationId == organizationId &&
+        data.role in ['OWNER', 'MEMBER'] &&
+        data.licenseProof is string && data.licenseProof.size() >= 20 && data.licenseProof.size() <= 2500 &&
+        isValidId(data.installationId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMachine(data, organizationId, installationId) {
+      return data.keys().hasAll([
+          'installationId', 'organizationId', 'orgOwnerUid', 'registeredByUid',
+          'licenseId', 'machineName', 'status', 'lastSyncedVersion', 'lastSeenAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'installationId', 'organizationId', 'orgOwnerUid', 'registeredByUid',
+          'licenseId', 'machineName', 'status', 'lastSyncedVersion', 'lastSeenAt', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.installationId) &&
+        data.installationId == installationId &&
+        isValidId(data.organizationId) &&
+        data.organizationId == organizationId &&
+        isValidId(data.orgOwnerUid) &&
+        isValidId(data.registeredByUid) &&
+        isValidId(data.licenseId) &&
+        data.machineName is string && data.machineName.size() >= 1 && data.machineName.size() <= 100 &&
+        data.status in ['ACTIVE', 'DISABLED'] &&
+        data.lastSyncedVersion is int && data.lastSyncedVersion >= 0 &&
+        data.lastSeenAt is timestamp &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSnapshotChunk(data, organizationId) {
+      return data.keys().hasAll([
+          'organizationId', 'version', 'chunkIndex', 'totalChunks', 'snapshotHash', 'payloadChunk', 'uploadedByUid', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'organizationId', 'version', 'chunkIndex', 'totalChunks', 'snapshotHash', 'payloadChunk', 'uploadedByUid', 'createdAt'
+        ]) &&
+        isValidId(data.organizationId) &&
+        data.organizationId == organizationId &&
+        data.version is int && data.version >= 1 &&
+        data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex < 200 &&
+        data.totalChunks is int && data.totalChunks >= 1 && data.totalChunks <= 200 &&
+        data.snapshotHash is string && data.snapshotHash.size() >= 8 && data.snapshotHash.size() <= 128 &&
+        data.payloadChunk is string && data.payloadChunk.size() >= 1 && data.payloadChunk.size() <= 500000 &&
+        isValidId(data.uploadedByUid) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAdminMarker(data, adminId) {
+      return data.keys().hasAll(['uid', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.uid == adminId &&
+        data.createdAt is timestamp;
+    }
+
+    // Boot-time connectivity check (no PII, read-only single document)
+    match /test/{docId} {
+      allow get: if isSignedIn() && isValidId(docId) && docId == 'connection';
+      allow list, write: if false;
+    }
+
+    // Explicit App Owner admin records
+    match /admins/{adminId} {
+      allow get: if isVerifiedUser() && isValidId(adminId) && (request.auth.uid == adminId || isAdmin());
+      allow list: if isAdminToken();
+      allow create: if isAdminToken() && isValidId(adminId) && isValidAdminMarker(incoming(), adminId) && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdminToken() && isValidId(adminId);
+    }
+
+    // Master Organization & Central Licence document
+    match /organizations/{organizationId} {
+      allow get: if isVerifiedUser() && isValidId(organizationId) && (isOrgMember(organizationId) || isAdmin());
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isAdminToken());
+
+      allow create: if isVerifiedUser() &&
+        isValidId(organizationId) &&
+        isValidOrganization(incoming(), organizationId) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().status == 'ACTIVE' &&
+        incoming().activeMachineCount <= 1 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/organizations/$(organizationId)/members/$(request.auth.uid));
+
+      allow update: if isVerifiedUser() &&
+        isValidId(organizationId) &&
+        isValidOrganization(incoming(), organizationId) &&
+        incoming().organizationId == existing().organizationId &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().licenseId == existing().licenseId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().updatedByUid == request.auth.uid &&
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'organizationName', 'plan', 'maxUsers', 'maxMachines', 'expiresAt', 'licenseKey',
+              'status', 'statusReason', 'snapshotVersion', 'snapshotHash', 'chunkCount',
+              'activeMachineCount', 'updatedByUid', 'updatedByInstallationId', 'updatedAt'
+            ])
+          ) ||
+          (
+            existing().ownerUid == request.auth.uid &&
+            existing().status != 'REVOKED' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'statusReason', 'snapshotVersion', 'snapshotHash', 'chunkCount',
+              'activeMachineCount', 'updatedByUid', 'updatedByInstallationId', 'updatedAt'
+            ])
+          ) ||
+          (
+            isOrgMember(organizationId) &&
+            existing().status == 'ACTIVE' &&
+            incoming().snapshotVersion >= existing().snapshotVersion &&
+            incoming().activeMachineCount >= existing().activeMachineCount &&
+            incoming().activeMachineCount <= existing().maxMachines &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'snapshotVersion', 'snapshotHash', 'chunkCount', 'activeMachineCount',
+              'updatedByUid', 'updatedByInstallationId', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(organizationId);
+
+      // Members subcollection (joins by proving possession of signed licenseKey)
+      match /members/{memberUid} {
+        allow get: if isVerifiedUser() && isValidId(organizationId) && isValidId(memberUid) &&
+          (request.auth.uid == memberUid || isOrgOwner(organizationId) || isAdmin());
+        allow list: if isVerifiedUser() && (existing().uid == request.auth.uid || isAdminToken());
+
+        allow create: if isVerifiedUser() &&
+          isValidId(organizationId) &&
+          isValidId(memberUid) &&
+          isValidMember(incoming(), organizationId, memberUid) &&
+          incoming().uid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (
+            (
+              incoming().role == 'OWNER' &&
+              getAfter(/databases/$(database)/documents/organizations/$(organizationId)).data.ownerUid == request.auth.uid &&
+              incoming().licenseProof == getAfter(/databases/$(database)/documents/organizations/$(organizationId)).data.licenseKey
+            ) ||
+            (
+              incoming().role == 'MEMBER' &&
+              exists(/databases/$(database)/documents/organizations/$(organizationId)) &&
+              get(/databases/$(database)/documents/organizations/$(organizationId)).data.status == 'ACTIVE' &&
+              incoming().licenseProof == get(/databases/$(database)/documents/organizations/$(organizationId)).data.licenseKey
+            )
+          );
+
+        allow update: if isVerifiedUser() &&
+          isValidId(organizationId) &&
+          isValidId(memberUid) &&
+          isValidMember(incoming(), organizationId, memberUid) &&
+          incoming().uid == existing().uid &&
+          incoming().organizationId == existing().organizationId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            (
+              isAdmin() &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['role', 'licenseProof', 'installationId', 'updatedAt'])
+            ) ||
+            (
+              request.auth.uid == memberUid &&
+              incoming().role == existing().role &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['installationId', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isValidId(organizationId) && isValidId(memberUid) && (isOrgOwner(organizationId) || isAdmin());
+      }
+
+      // Registered desktop machine seats
+      match /machines/{installationId} {
+        allow get: if isVerifiedUser() && isValidId(organizationId) && isValidId(installationId) &&
+          (isOrgMember(organizationId) || isAdmin());
+        allow list: if isVerifiedUser() &&
+          (existing().registeredByUid == request.auth.uid || existing().orgOwnerUid == request.auth.uid || isAdminToken());
+
+        allow create: if isVerifiedUser() &&
+          isValidId(organizationId) &&
+          isValidId(installationId) &&
+          isValidMachine(incoming(), organizationId, installationId) &&
+          incoming().registeredByUid == request.auth.uid &&
+          incoming().status == 'ACTIVE' &&
+          incoming().lastSeenAt == request.time &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          existsAfter(/databases/$(database)/documents/organizations/$(organizationId)/members/$(request.auth.uid)) &&
+          incoming().orgOwnerUid == getAfter(/databases/$(database)/documents/organizations/$(organizationId)).data.ownerUid &&
+          incoming().licenseId == getAfter(/databases/$(database)/documents/organizations/$(organizationId)).data.licenseId &&
+          getAfter(/databases/$(database)/documents/organizations/$(organizationId)).data.status == 'ACTIVE' &&
+          getAfter(/databases/$(database)/documents/organizations/$(organizationId)).data.activeMachineCount >= 1 &&
+          getAfter(/databases/$(database)/documents/organizations/$(organizationId)).data.activeMachineCount <= getAfter(/databases/$(database)/documents/organizations/$(organizationId)).data.maxMachines;
+
+        allow update: if isVerifiedUser() &&
+          isValidId(organizationId) &&
+          isValidId(installationId) &&
+          isValidMachine(incoming(), organizationId, installationId) &&
+          incoming().installationId == existing().installationId &&
+          incoming().organizationId == existing().organizationId &&
+          incoming().orgOwnerUid == existing().orgOwnerUid &&
+          incoming().registeredByUid == existing().registeredByUid &&
+          incoming().licenseId == existing().licenseId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            (
+              isAdmin() &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'machineName', 'lastSyncedVersion', 'lastSeenAt', 'updatedAt'])
+            ) ||
+            (
+              isOrgOwner(organizationId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'machineName', 'updatedAt'])
+            ) ||
+            (
+              isOrgMember(organizationId) &&
+              existing().registeredByUid == request.auth.uid &&
+              existing().status == 'ACTIVE' &&
+              incoming().status == existing().status &&
+              incoming().lastSeenAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['machineName', 'lastSyncedVersion', 'lastSeenAt', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isValidId(organizationId) && isValidId(installationId) && (isOrgOwner(organizationId) || isAdmin());
+      }
+
+      // Deterministic chunked organization snapshots (<500 KB per doc, no list queries needed)
+      match /snapshot_chunks/{chunkId} {
+        allow get: if isVerifiedUser() && isValidId(organizationId) && isValidId(chunkId) &&
+          (isOrgMember(organizationId) || isAdmin());
+        allow list: if false;
+
+        allow create: if isVerifiedUser() &&
+          isValidId(organizationId) &&
+          isValidId(chunkId) &&
+          isValidSnapshotChunk(incoming(), organizationId) &&
+          incoming().uploadedByUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          isOrgMember(organizationId) &&
+          get(/databases/$(database)/documents/organizations/$(organizationId)).data.status == 'ACTIVE';
+
+        allow update: if false;
+        allow delete: if isValidId(organizationId) && isValidId(chunkId) && (isOrgOwner(organizationId) || isAdmin());
+      }
+    }
+  }
+}
