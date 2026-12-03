@@ -95,9 +95,12 @@ export function createApiRouter() {
             }),
             signal: AbortSignal.timeout(8000),
           }).catch(() => null);
-          if (verifyRes && verifyRes.ok) {
-            const verifyJson = (await verifyRes.json()) as sync.CentralVerifyResult;
-            if (!verifyJson.valid) {
+          if (verifyRes) {
+            const verifyJson = await sync.parseCentralJsonResponse<sync.CentralVerifyResult>(
+              verifyRes,
+              '/api/central/licenses/verify'
+            );
+            if (!verifyRes.ok || !verifyJson.valid) {
               throw new Error(verifyJson.reason || 'Licence rejected by Central Server.');
             }
             if (verifyJson.ownerPublicKeyPem) {
@@ -893,6 +896,11 @@ export function createApiRouter() {
     } catch (err) {
       res.status(403).json({ error: (err as Error).message });
     }
+  });
+
+  // Ensure unmatched /api/* endpoints return JSON instead of falling through to SPA HTML
+  router.use((_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found on this server.' });
   });
 
   return router;

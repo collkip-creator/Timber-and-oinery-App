@@ -153,7 +153,11 @@ export function validateCentralSyncUrl(rawUrl: string): string {
     throw new Error('Central Server URL must be a valid web address (e.g. https://your-hub.run.app).');
   }
 
-  const normalized = `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '');
+  let pathname = parsed.pathname.replace(/\/+$/, '');
+  if (pathname.toLowerCase() === '/api') {
+    pathname = '';
+  }
+  const normalized = `${parsed.origin}${pathname}`.replace(/\/+$/, '');
   const envUrl = (process.env.CENTRAL_SERVER_URL || '').trim().replace(/\/+$/, '');
   const allowLocalTest = process.env.ALLOW_LOCAL_SYNC_TEST === 'true';
   const matchesConfiguredEnv = Boolean(envUrl && normalized === envUrl);
@@ -169,6 +173,45 @@ export function validateCentralSyncUrl(rawUrl: string): string {
   }
 
   return normalized;
+}
+
+export async function parseCentralJsonResponse<T>(res: Response, endpointLabel: string): Promise<T> {
+  const rawText = await res.text();
+  const trimmed = rawText.trimStart();
+
+  if (trimmed.startsWith('<')) {
+    const finalUrl = res.url || '';
+    if (
+      finalUrl.includes('__cookie_check') ||
+      finalUrl.includes('accounts.google.com') ||
+      trimmed.includes('__cookie_check') ||
+      trimmed.includes('ServiceLogin')
+    ) {
+      throw new Error(
+        'Central Hub URL redirected to a Google/AI Studio login page instead of the ERP API. Do not use the ais-dev preview URL; deploy/publish your Central Hub publicly first and verify <url>/api/health returns JSON.'
+      );
+    }
+    if (res.status === 404) {
+      throw new Error(
+        `Central Hub returned HTTP 404 Not Found (${endpointLabel}). Ensure the updated ERP server is deployed at that URL.`
+      );
+    }
+    throw new Error(
+      `Central Hub returned an HTML page (HTTP ${res.status}) instead of JSON for ${endpointLabel}. Verify the URL points directly to your deployed ERP server root (e.g. https://your-hub.run.app).`
+    );
+  }
+
+  if (!trimmed) {
+    throw new Error(`Central Hub returned an empty response (HTTP ${res.status}) for ${endpointLabel}.`);
+  }
+
+  try {
+    return JSON.parse(rawText) as T;
+  } catch {
+    throw new Error(
+      `Central Hub returned invalid JSON (HTTP ${res.status}) for ${endpointLabel}: ${trimmed.slice(0, 120)}`
+    );
+  }
 }
 
 function getDefaultCentralUrl(): string {
@@ -1858,7 +1901,10 @@ export async function verifyWithCentralServer(
       }),
       signal: AbortSignal.timeout(8000),
     });
-    const data = (await res.json()) as CentralVerifyResult & { error?: string };
+    const data = await parseCentralJsonResponse<CentralVerifyResult & { error?: string }>(
+      res,
+      '/api/central/licenses/verify'
+    );
     if (!res.ok) {
       throw new Error(data.error || `Central verification failed (${res.status})`);
     }
@@ -1969,12 +2015,12 @@ export async function syncNowWithCentral(
         body: JSON.stringify({ snapshot, baseVersion: currentSync.lastSyncedVersion }),
         signal: AbortSignal.timeout(15000),
       });
-      const pushData = (await pushRes.json()) as {
+      const pushData = await parseCentralJsonResponse<{
         valid?: boolean;
         version?: number;
         licenseCheck?: CentralVerifyResult;
         error?: string;
-      };
+      }>(pushRes, '/api/central/sync/push');
       if (!pushRes.ok || !pushData.valid) {
         throw new Error(pushData.error || pushData.licenseCheck?.reason || 'Failed to push organisation snapshot.');
       }
@@ -1987,13 +2033,13 @@ export async function syncNowWithCentral(
         headers,
         signal: AbortSignal.timeout(15000),
       });
-      const pullData = (await pullRes.json()) as {
+      const pullData = await parseCentralJsonResponse<{
         valid?: boolean;
         currentVersion: number;
         snapshot: OrganizationSnapshot | null;
         licenseCheck?: CentralVerifyResult;
         error?: string;
-      };
+      }>(pullRes, '/api/central/sync/pull');
       if (!pullRes.ok || !pullData.valid) {
         throw new Error(pullData.error || pullData.licenseCheck?.reason || 'Failed to pull organisation snapshot.');
       }
@@ -2099,7 +2145,10 @@ export async function joinOrganizationWithLicense(
     }),
     signal: AbortSignal.timeout(10000),
   });
-  const verifyData = (await verifyRes.json()) as CentralVerifyResult & { error?: string };
+  const verifyData = await parseCentralJsonResponse<CentralVerifyResult & { error?: string }>(
+    verifyRes,
+    '/api/central/licenses/verify'
+  );
   if (!verifyRes.ok) {
     throw new Error(verifyData.error || `Central verification failed (${verifyRes.status}).`);
   }
@@ -2121,13 +2170,13 @@ export async function joinOrganizationWithLicense(
     },
     signal: AbortSignal.timeout(20000),
   });
-  const pullData = (await pullRes.json()) as {
+  const pullData = await parseCentralJsonResponse<{
     valid?: boolean;
     currentVersion: number;
     snapshot: OrganizationSnapshot | null;
     licenseCheck?: CentralVerifyResult;
     error?: string;
-  };
+  }>(pullRes, '/api/central/sync/pull');
   if (!pullRes.ok || !pullData.valid) {
     throw new Error(pullData.error || pullData.licenseCheck?.reason || 'Failed to download organisation data.');
   }
