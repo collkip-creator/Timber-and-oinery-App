@@ -389,14 +389,16 @@ export function AuthGate({
                         {cloudConnecting
                           ? 'Connecting to Google Account...'
                           : cloudUser?.emailVerified
-                            ? 'Google Cloud Connected'
-                            : 'Built-In Cloud Sync (No Server URL Needed)'}
+                            ? `Connected to ${cloudUser.email || 'Google Cloud'}`
+                            : cloudUser
+                              ? `Signed in (${cloudUser.email || 'account'}) — email unverified`
+                              : 'Built-In Cloud Sync (No Server URL Needed)'}
                       </div>
                       <div className="text-[11px] text-slate-600">
                         {cloudConnecting
-                          ? 'Complete sign-in in the Google window to link Cloud Sync.'
+                          ? 'Finish signing in inside the Google pop-up window.'
                           : cloudUser?.emailVerified
-                            ? `Signed in as ${cloudUser.email}`
+                            ? 'Google Cloud Sync ready. Paste your Organisation Licence Key below.'
                             : 'Click Connect Google first, or we will prompt automatically on Activate.'}
                       </div>
                     </div>

@@ -750,9 +750,13 @@ export function AdminAndSettingsView({
                 <div>
                   <div className="font-medium text-slate-900">Built-In Firebase Cloud Sync</div>
                   <div className="text-[11px] text-slate-500">
-                    {cloudUser?.emailVerified
-                      ? `Connected as ${cloudUser.email}`
-                      : 'Sign in with Google to enable automatic multi-machine sync'}
+                    {cloudConnecting
+                      ? 'Waiting for Google sign-in pop-up...'
+                      : cloudUser?.emailVerified
+                        ? `Connected to ${cloudUser.email}`
+                        : cloudUser
+                          ? `Signed in (${cloudUser.email || 'account'}) — email not verified`
+                          : 'Sign in with Google to enable automatic multi-machine sync'}
                   </div>
                 </div>
                 <div className="flex items-center gap-2">

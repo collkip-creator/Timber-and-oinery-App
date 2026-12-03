@@ -1,11 +1,12 @@
 import { initializeApp } from 'firebase/app';
 import {
+  browserLocalPersistence,
   getAuth,
   getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
+  setPersistence,
   signInWithPopup,
-  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -98,31 +99,40 @@ export function subscribeCloudAuthError(cb: (err: string) => void): () => void {
 
 function mapFirebaseAuthError(err: unknown): Error {
   const code = (err as { code?: string })?.code || '';
+  const host = typeof window !== 'undefined' ? window.location.hostname : '';
   if (code === 'auth/unauthorized-domain') {
     return new Error(
-      `This domain (${window.location.hostname}) is not authorized in Firebase Auth yet. Add ${window.location.hostname} in Firebase Console > Authentication > Settings > Authorized domains.`
+      `Domain "${host}" is not authorized in Firebase Authentication yet. Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains, then click Connect Google again.`
     );
   }
   if (code === 'auth/popup-blocked') {
     return new Error(
-      'Pop-up was blocked by your browser. Click the blocked pop-up icon in the address bar and choose "Always allow pop-ups and redirects", then try again.'
+      'Google Sign-In pop-up was blocked by your browser. Click the blocked pop-up icon on the right side of your address bar, select "Always allow pop-ups and redirects", click Done, and try again (or open the app in a full Chrome/Edge tab).'
     );
   }
   if (code === 'auth/popup-closed-by-user') {
-    return new Error('Google sign-in window was closed before finishing.');
+    return new Error('Google Sign-In pop-up was closed before finishing. Please try again and select your Google account.');
   }
   if (code === 'auth/cancelled-popup-request') {
-    return new Error('A Google sign-in window is already open. Please complete or close it and try again.');
+    return new Error('Another Google Sign-In window is already open. Complete or close it and click Connect Google again.');
+  }
+  if (code === 'auth/network-request-failed') {
+    return new Error('Network error contacting Google Sign-In. Check your internet connection and try again.');
   }
   if (code === 'auth/operation-not-supported-in-this-environment') {
     return new Error(
-      'This embedded browser context blocks third-party cookies/storage needed for Google sign-in. Open the app in a standard browser tab.'
+      'This browser context blocks storage required for Google Sign-In. Open the app in a full Chrome or Edge browser window.'
     );
+  }
+  if (code) {
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    return new Error(`Google Sign-In failed (${code}): ${rawMsg}`);
   }
   return err instanceof Error ? err : new Error(String(err));
 }
 
 if (typeof window !== 'undefined') {
+  void setPersistence(auth, browserLocalPersistence).catch(() => null);
   void testConnection();
   void getRedirectResult(auth).catch((err) => {
     const mapped = mapFirebaseAuthError(err);
@@ -130,30 +140,20 @@ if (typeof window !== 'undefined') {
   });
 }
 
-function isEmbeddedIframe(): boolean {
-  try {
-    return typeof window !== 'undefined' && window.self !== window.top;
-  } catch {
-    return true;
-  }
-}
-
 export async function signInWithGoogleCloud(): Promise<User> {
   notifyRedirectError('');
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
   try {
+    // Call signInWithPopup synchronously with zero preceding await so browser user-gesture is preserved
     const result = await signInWithPopup(auth, provider);
     if (!result.user.emailVerified) {
-      throw new Error('Google account email must be verified before using Cloud Sync.');
+      throw new Error(
+        `Signed in as ${result.user.email || 'Google user'}, but this account email is not verified. Verify your Google email first.`
+      );
     }
     return result.user;
   } catch (err) {
-    const code = (err as { code?: string })?.code || '';
-    if (code === 'auth/popup-blocked' && !isEmbeddedIframe()) {
-      await signInWithRedirect(auth, provider);
-      throw new Error('Redirecting to Google Sign-In...');
-    }
     throw mapFirebaseAuthError(err);
   }
 }
