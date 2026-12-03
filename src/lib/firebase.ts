@@ -78,10 +78,55 @@ async function testConnection(): Promise<void> {
   }
 }
 
+let latestRedirectError = '';
+const redirectErrorListeners = new Set<(err: string) => void>();
+
+function notifyRedirectError(msg: string) {
+  latestRedirectError = msg;
+  for (const cb of redirectErrorListeners) {
+    cb(msg);
+  }
+}
+
+export function subscribeCloudAuthError(cb: (err: string) => void): () => void {
+  redirectErrorListeners.add(cb);
+  if (latestRedirectError) cb(latestRedirectError);
+  return () => {
+    redirectErrorListeners.delete(cb);
+  };
+}
+
+function mapFirebaseAuthError(err: unknown): Error {
+  const code = (err as { code?: string })?.code || '';
+  if (code === 'auth/unauthorized-domain') {
+    return new Error(
+      `This domain (${window.location.hostname}) is not authorized in Firebase Auth yet. Add ${window.location.hostname} in Firebase Console > Authentication > Settings > Authorized domains.`
+    );
+  }
+  if (code === 'auth/popup-blocked') {
+    return new Error(
+      'Pop-up was blocked by your browser. Click the blocked pop-up icon in the address bar and choose "Always allow pop-ups and redirects", then try again.'
+    );
+  }
+  if (code === 'auth/popup-closed-by-user') {
+    return new Error('Google sign-in window was closed before finishing.');
+  }
+  if (code === 'auth/cancelled-popup-request') {
+    return new Error('A Google sign-in window is already open. Please complete or close it and try again.');
+  }
+  if (code === 'auth/operation-not-supported-in-this-environment') {
+    return new Error(
+      'This embedded browser context blocks third-party cookies/storage needed for Google sign-in. Open the app in a standard browser tab.'
+    );
+  }
+  return err instanceof Error ? err : new Error(String(err));
+}
+
 if (typeof window !== 'undefined') {
   void testConnection();
   void getRedirectResult(auth).catch((err) => {
-    console.warn('Google Cloud redirect check:', err);
+    const mapped = mapFirebaseAuthError(err);
+    notifyRedirectError(mapped.message);
   });
 }
 
@@ -94,6 +139,7 @@ function isEmbeddedIframe(): boolean {
 }
 
 export async function signInWithGoogleCloud(): Promise<User> {
+  notifyRedirectError('');
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
   try {
@@ -104,28 +150,16 @@ export async function signInWithGoogleCloud(): Promise<User> {
     return result.user;
   } catch (err) {
     const code = (err as { code?: string })?.code || '';
-    if (code === 'auth/unauthorized-domain') {
-      throw new Error(
-        `This domain (${window.location.hostname}) is not authorized in Firebase Auth yet. Open the app at http://localhost:3000 or add ${window.location.hostname} to Firebase Console > Authentication > Settings > Authorized domains.`
-      );
+    if (code === 'auth/popup-blocked' && !isEmbeddedIframe()) {
+      await signInWithRedirect(auth, provider);
+      throw new Error('Redirecting to Google Sign-In...');
     }
-    if (code === 'auth/popup-blocked') {
-      if (!isEmbeddedIframe()) {
-        await signInWithRedirect(auth, provider);
-        throw new Error('Redirecting to Google Sign-In...');
-      }
-      throw new Error(
-        'Pop-up was blocked by your browser. Click the blocked pop-up icon on the right side of the address bar, choose "Always allow pop-ups and redirects", and click Done—then try again (or open the app in a full browser tab).'
-      );
-    }
-    if (code === 'auth/popup-closed-by-user') {
-      throw new Error('Google sign-in was cancelled before completing.');
-    }
-    throw err instanceof Error ? err : new Error(String(err));
+    throw mapFirebaseAuthError(err);
   }
 }
 
 export async function signOutGoogleCloud(): Promise<void> {
+  notifyRedirectError('');
   await signOut(auth);
 }
 
@@ -139,7 +173,7 @@ export function formatCloudError(err: unknown): string {
     const parsed = JSON.parse(raw) as { error?: string; operationType?: string; path?: string };
     if (parsed && parsed.error) {
       if (parsed.error.toLowerCase().includes('missing or insufficient permissions')) {
-        return 'Cloud access denied. Verify your Google account and Organisation Licence Key match this organisation.';
+        return 'Cloud access denied. Ensure the primary PC has synced to Cloud Sync at least once and your Organisation Licence Key matches.';
       }
       return parsed.error;
     }

@@ -8,6 +8,7 @@ import {
   publishLicenseOrgToCloud,
   setCloudMachineStatus,
   setCloudOrganizationStatus,
+  syncNowViaFirebase,
 } from '../lib/firebaseSync.ts';
 import type {
   CentralLicenseRecord,
@@ -233,7 +234,10 @@ export function OwnerLicenseConsoleModal({
             installationId: res.appliedStatus ? licenseStatus?.installationId : undefined,
             registerCurrentMachine: Boolean(res.appliedStatus),
           });
-          publishedNote = ' & published to Cloud Sync';
+          if (res.appliedStatus) {
+            await syncNowViaFirebase({ interactive: false }).catch(() => null);
+          }
+          publishedNote = ' & synced to Cloud';
         } catch {
           // Will publish on first sync
         }

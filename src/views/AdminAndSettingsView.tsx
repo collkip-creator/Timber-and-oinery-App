@@ -20,6 +20,7 @@ import {
   signInWithGoogleCloud,
   signOutGoogleCloud,
   subscribeCloudAuth,
+  subscribeCloudAuthError,
 } from '../lib/firebase.ts';
 import { syncNowViaFirebase } from '../lib/firebaseSync.ts';
 import { OwnerLicenseConsoleModal } from '../components/OwnerLicenseConsoleModal.tsx';
@@ -44,6 +45,7 @@ export function AdminAndSettingsView({
   const [licenseStatus, setLicenseStatus] = useState<LicenseStatusSummary | null>(null);
   const [syncStatus, setSyncStatus] = useState<SyncStatusSummary | null>(null);
   const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [cloudConnecting, setCloudConnecting] = useState(false);
   const [showCustomUrl, setShowCustomUrl] = useState(false);
   const [centralUrlInput, setCentralUrlInput] = useState('');
   const [machineNameInput, setMachineNameInput] = useState('');
@@ -57,7 +59,19 @@ export function AdminAndSettingsView({
   const [success, setSuccess] = useState('');
 
   useEffect(() => {
-    return subscribeCloudAuth((u) => setCloudUser(u));
+    return subscribeCloudAuth((u) => {
+      setCloudUser(u);
+      setCloudConnecting(false);
+    });
+  }, []);
+
+  useEffect(() => {
+    return subscribeCloudAuthError((msg) => {
+      if (msg) {
+        setCloudConnecting(false);
+        setError(msg);
+      }
+    });
   }, []);
 
   const loadUsers = async () => {
@@ -753,18 +767,22 @@ export function AdminAndSettingsView({
                   ) : (
                     <button
                       type="button"
+                      disabled={cloudConnecting}
                       onClick={async () => {
                         setError('');
+                        setCloudConnecting(true);
                         try {
-                          await signInWithGoogleCloud();
-                          setSuccess('Connected Google account for automatic Cloud Sync.');
+                          const user = await signInWithGoogleCloud();
+                          setSuccess(`Connected Google account (${user.email}) for automatic Cloud Sync.`);
                         } catch (err) {
                           setError(formatCloudError(err));
+                        } finally {
+                          setCloudConnecting(false);
                         }
                       }}
-                      className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded text-xs font-medium cursor-pointer"
+                      className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white rounded text-xs font-medium cursor-pointer"
                     >
-                      Connect Google Sync
+                      {cloudConnecting ? 'Connecting Google...' : 'Connect Google Sync'}
                     </button>
                   )}
                 </div>

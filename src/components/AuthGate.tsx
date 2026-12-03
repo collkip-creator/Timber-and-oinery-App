@@ -1,10 +1,26 @@
 import React, { useEffect, useState } from 'react';
-import { Cloud, CloudDownload, Lock, ShieldCheck, TreePine, UserCheck } from 'lucide-react';
+import { CheckCircle2, Cloud, CloudDownload, Loader2, Lock, ShieldCheck, TreePine, UserCheck } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { apiFetch, isSafeImageDataUrl, setAuthToken } from '../lib/api.ts';
-import { formatCloudError, signInWithGoogleCloud, subscribeCloudAuth } from '../lib/firebase.ts';
+import {
+  formatCloudError,
+  signInWithGoogleCloud,
+  subscribeCloudAuth,
+  subscribeCloudAuthError,
+} from '../lib/firebase.ts';
 import { joinOrganizationViaFirebase } from '../lib/firebaseSync.ts';
 import type { AuthUser } from '../types/erp.ts';
+
+const JOIN_DRAFT_KEY = 'timber_erp_join_draft_v1';
+
+function readJoinDraft(): { setupTab?: 'register' | 'join'; licenseKey?: string; machineName?: string } {
+  try {
+    const raw = sessionStorage.getItem(JOIN_DRAFT_KEY);
+    return raw ? (JSON.parse(raw) as { setupTab?: 'register' | 'join'; licenseKey?: string; machineName?: string }) : {};
+  } catch {
+    return {};
+  }
+}
 
 interface AuthGateProps {
   bootstrapped: boolean;
@@ -27,7 +43,10 @@ export function AuthGate({
   onOrganizationJoined,
   onAuthenticated,
 }: AuthGateProps) {
-  const [setupTab, setSetupTab] = useState<'register' | 'join'>('register');
+  const initialDraft = !bootstrapped ? readJoinDraft() : {};
+  const [setupTab, setSetupTab] = useState<'register' | 'join'>(
+    initialDraft.setupTab === 'join' ? 'join' : 'register'
+  );
   const [isBootstrapMode, setIsBootstrapMode] = useState(!bootstrapped);
 
   // New organization registration fields
@@ -47,9 +66,11 @@ export function AuthGate({
   const [centralServerUrl, setCentralServerUrl] = useState(
     defaultCentralServerUrl && defaultCentralServerUrl.startsWith('http') ? defaultCentralServerUrl : ''
   );
-  const [licenseKey, setLicenseKey] = useState('');
-  const [machineName, setMachineName] = useState('');
+  const [licenseKey, setLicenseKey] = useState(initialDraft.licenseKey || '');
+  const [machineName, setMachineName] = useState(initialDraft.machineName || '');
   const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [cloudConnecting, setCloudConnecting] = useState(false);
+  const [awaitingFirstAdminChoice, setAwaitingFirstAdminChoice] = useState(false);
 
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -60,8 +81,32 @@ export function AuthGate({
   }, [bootstrapped]);
 
   useEffect(() => {
-    return subscribeCloudAuth((u) => setCloudUser(u));
+    return subscribeCloudAuth((u) => {
+      setCloudUser(u);
+      setCloudConnecting(false);
+    });
   }, []);
+
+  useEffect(() => {
+    return subscribeCloudAuthError((errMsg) => {
+      if (errMsg) {
+        setCloudConnecting(false);
+        setError(errMsg);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!isBootstrapMode) return;
+    try {
+      sessionStorage.setItem(
+        JOIN_DRAFT_KEY,
+        JSON.stringify({ setupTab, licenseKey, machineName })
+      );
+    } catch {
+      // ignore storage failure
+    }
+  }, [isBootstrapMode, setupTab, licenseKey, machineName]);
 
   useEffect(() => {
     if (defaultCentralServerUrl && defaultCentralServerUrl.startsWith('http') && !centralServerUrl) {
@@ -70,10 +115,28 @@ export function AuthGate({
     }
   }, [defaultCentralServerUrl, centralServerUrl]);
 
+  const handleConnectGoogle = async () => {
+    setError('');
+    setNotice('');
+    setCloudConnecting(true);
+    try {
+      const signedInUser = await signInWithGoogleCloud();
+      setCloudUser(signedInUser);
+      setNotice(
+        `Google connected (${signedInUser.email}). Paste your Organisation Licence Key below and click "Activate Licence & Sync Data".`
+      );
+    } catch (err) {
+      setError(formatCloudError(err));
+    } finally {
+      setCloudConnecting(false);
+    }
+  };
+
   const handleJoinOrganization = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setNotice('');
+    setAwaitingFirstAdminChoice(false);
     setLoading(true);
     try {
       const res =
@@ -103,15 +166,23 @@ export function AuthGate({
         bootstrapped: res.bootstrapped,
       });
       if (res.bootstrapped) {
+        try {
+          sessionStorage.removeItem(JOIN_DRAFT_KEY);
+        } catch {
+          // ignore
+        }
+        setUsername('');
+        setPassword('');
+        setSetupTab('register');
         setIsBootstrapMode(false);
         setNotice(
-          `Synced with ${res.organizationName || res.branding.businessName} (v${res.version}). Sign in with your organisation username and password.`
+          `Joined ${res.organizationName || res.branding.businessName} (v${res.version}). Sign in below with your organisation username and password.`
         );
       } else {
-        setSetupTab('register');
         setBusinessName(res.organizationName || '');
+        setAwaitingFirstAdminChoice(true);
         setNotice(
-          `Organisation licence activated (${res.organizationName}). Complete initial administrator setup below to start your central database.`
+          `Licence activated for ${res.organizationName}, but no staff accounts have been synced to the cloud from an existing computer yet. Run Cloud Sync on your existing computer first and click "Activate Licence & Sync Data" again, or create the first Admin account if this is the primary computer.`
         );
       }
     } catch (err) {
@@ -298,31 +369,68 @@ export function AuthGate({
           {isBootstrapMode && setupTab === 'join' ? (
             <form onSubmit={handleJoinOrganization} className="mt-6 space-y-4">
               {!useCustomUrl && (
-                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div
+                  className={`p-3 rounded-lg border flex flex-wrap items-center justify-between gap-2 text-xs ${
+                    cloudUser?.emailVerified
+                      ? 'bg-emerald-50 border-emerald-200'
+                      : 'bg-slate-50 border-slate-200'
+                  }`}
+                >
                   <div className="flex items-center gap-2 text-slate-700">
-                    <Cloud className="w-4 h-4 text-emerald-700 shrink-0" />
+                    {cloudConnecting ? (
+                      <Loader2 className="w-4 h-4 text-emerald-700 animate-spin shrink-0" />
+                    ) : cloudUser?.emailVerified ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                    ) : (
+                      <Cloud className="w-4 h-4 text-emerald-700 shrink-0" />
+                    )}
                     <div>
-                      <div className="font-medium text-slate-900">Built-In Cloud Sync (No Server URL Needed)</div>
-                      <div className="text-[11px] text-slate-500">
-                        {cloudUser?.emailVerified
-                          ? `Connected as ${cloudUser.email}`
-                          : 'Sign in with Google when activating to pull your organisation database.'}
+                      <div className="font-medium text-slate-900">
+                        {cloudConnecting
+                          ? 'Connecting to Google Account...'
+                          : cloudUser?.emailVerified
+                            ? 'Google Cloud Connected'
+                            : 'Built-In Cloud Sync (No Server URL Needed)'}
+                      </div>
+                      <div className="text-[11px] text-slate-600">
+                        {cloudConnecting
+                          ? 'Complete sign-in in the Google window to link Cloud Sync.'
+                          : cloudUser?.emailVerified
+                            ? `Signed in as ${cloudUser.email}`
+                            : 'Click Connect Google first, or we will prompt automatically on Activate.'}
                       </div>
                     </div>
                   </div>
                   <button
                     type="button"
-                    onClick={async () => {
-                      setError('');
-                      try {
-                        await signInWithGoogleCloud();
-                      } catch (err) {
-                        setError(formatCloudError(err));
-                      }
-                    }}
-                    className="px-2.5 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 rounded-md text-xs font-medium text-slate-800 cursor-pointer whitespace-nowrap"
+                    disabled={cloudConnecting || loading}
+                    onClick={() => void handleConnectGoogle()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-60 rounded-md text-xs font-medium text-slate-800 cursor-pointer whitespace-nowrap"
                   >
-                    {cloudUser?.emailVerified ? 'Switch Google Account' : 'Connect Google'}
+                    {cloudConnecting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>
+                      {cloudConnecting
+                        ? 'Connecting...'
+                        : cloudUser?.emailVerified
+                          ? 'Switch Account'
+                          : 'Connect Google'}
+                    </span>
+                  </button>
+                </div>
+              )}
+
+              {awaitingFirstAdminChoice && (
+                <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900">
+                  <span>Is this the very first computer setting up {businessName || 'this organisation'}?</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAwaitingFirstAdminChoice(false);
+                      setSetupTab('register');
+                    }}
+                    className="px-2.5 py-1 bg-amber-900 text-white rounded font-medium cursor-pointer whitespace-nowrap"
+                  >
+                    Create First Admin Account
                   </button>
                 </div>
               )}
