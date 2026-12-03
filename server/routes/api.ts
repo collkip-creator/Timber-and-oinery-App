@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import express from 'express';
 import { getDb, seedDemoYardData } from '../db/database.ts';
 import {
@@ -54,6 +55,43 @@ export function createApiRouter() {
     const db = getDb();
     db.prepare('SELECT 1').get();
     res.json({ ok: true, timezone: 'Africa/Nairobi', timestamp: nowNairobiISO() });
+  });
+
+  router.post('/system/open-browser', (req, res) => {
+    const ip = String(req.ip || req.socket.remoteAddress || '');
+    const isLoopback = ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+    if (!isLoopback) {
+      res.status(403).json({ error: 'Browser launch is restricted to local desktop loopback connections.' });
+      return;
+    }
+
+    const rawUrl = String(req.body?.url || '').trim();
+    const port = Number(process.env.PORT || 3000);
+    const allowedLocal = new Set([`http://localhost:${port}`, `http://127.0.0.1:${port}`]);
+    if (!allowedLocal.has(rawUrl)) {
+      res.status(400).json({ error: 'Invalid local URL.' });
+      return;
+    }
+
+    if (process.platform === 'win32') {
+      execFile('rundll32.exe', ['url.dll,FileProtocolHandler', rawUrl], { windowsHide: true }, (err) => {
+        if (err) {
+          res.status(500).json({ error: `Failed to launch Windows browser: ${err.message}` });
+          return;
+        }
+        res.json({ ok: true });
+      });
+      return;
+    }
+
+    const launcher = process.platform === 'darwin' ? 'open' : 'xdg-open';
+    execFile(launcher, [rawUrl], (err) => {
+      if (err) {
+        res.status(500).json({ error: `Failed to launch browser: ${err.message}` });
+        return;
+      }
+      res.json({ ok: true });
+    });
   });
 
   router.get('/auth/status', (_req, res) => {

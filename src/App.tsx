@@ -142,6 +142,29 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!bootChecked || bootError || user || bootstrapped) return;
+    const pollStatus = () => {
+      apiFetch<{
+        bootstrapped: boolean;
+        branding?: { businessName: string; businessLogo: string };
+      }>('/api/auth/status')
+        .then((res) => {
+          if (res.bootstrapped) {
+            setBootstrapped(true);
+            if (res.branding) setBranding(res.branding);
+          }
+        })
+        .catch(() => null);
+    };
+    const timer = setInterval(pollStatus, 4000);
+    window.addEventListener('focus', pollStatus);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('focus', pollStatus);
+    };
+  }, [bootChecked, bootError, user, bootstrapped]);
+
+  useEffect(() => {
     const name = branding.businessName || 'Timber & Joinery ERP';
     document.title = `${name} · Timber Inventory, Sales & Manufacturing`;
   }, [branding.businessName]);

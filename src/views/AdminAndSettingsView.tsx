@@ -21,6 +21,7 @@ import {
   getTauriBackendPort,
   isSafeImageDataUrl,
   isTauriDesktop,
+  openDesktopBrowserUrl,
   resolveApiUrl,
 } from '../lib/api.ts';
 import {
@@ -816,15 +817,36 @@ export function AdminAndSettingsView({
                         ? 'If the desktop window blocks pop-ups, open localhost in Chrome/Edge to connect Google:'
                         : 'Embedded preview frames block Google pop-ups. Open in a full tab to connect Google:'}
                     </span>
-                    <a
-                      href={fallbackUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded font-medium whitespace-nowrap"
-                    >
-                      <ExternalLink className="w-3 h-3" />
-                      <span>{isTauriDesktop() ? 'Open in Browser' : 'Open in Full Tab'}</span>
-                    </a>
+                    {isTauriDesktop() ? (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setError('');
+                          try {
+                            await openDesktopBrowserUrl(fallbackUrl);
+                            setSuccess(`Opened ${fallbackUrl} in your Windows browser.`);
+                          } catch (err) {
+                            setError(
+                              `${(err as Error).message} You can also open ${fallbackUrl} manually in Chrome or Edge.`
+                            );
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded font-medium whitespace-nowrap cursor-pointer"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        <span>Open in Browser</span>
+                      </button>
+                    ) : (
+                      <a
+                        href={fallbackUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded font-medium whitespace-nowrap"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        <span>Open in Full Tab</span>
+                      </a>
+                    )}
                   </div>
                 );
               })()}

@@ -69,6 +69,33 @@ export function getTauriBackendPort(): number {
   return tauriBackendPort;
 }
 
+export async function openDesktopBrowserUrl(url: string): Promise<void> {
+  const internals =
+    typeof window !== 'undefined'
+      ? (
+          window as unknown as {
+            __TAURI_INTERNALS__?: {
+              invoke?: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+            };
+          }
+        ).__TAURI_INTERNALS__
+      : undefined;
+
+  if (internals?.invoke) {
+    try {
+      await internals.invoke('open_external_url', { url });
+      return;
+    } catch {
+      // Fall through to local backend launcher (e.g. older Tauri binary)
+    }
+  }
+
+  await apiFetch('/api/system/open-browser', {
+    method: 'POST',
+    body: JSON.stringify({ url }),
+  });
+}
+
 export function resolveApiUrl(path: string): string {
   if (path.startsWith('/api') && isTauriDesktop()) {
     return `http://127.0.0.1:${tauriBackendPort}${path}`;

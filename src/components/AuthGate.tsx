@@ -1,7 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Cloud, CloudDownload, ExternalLink, Loader2, Lock, ShieldCheck, TreePine, UserCheck } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import { apiFetch, getTauriBackendPort, isSafeImageDataUrl, isTauriDesktop, setAuthToken } from '../lib/api.ts';
+import {
+  apiFetch,
+  getTauriBackendPort,
+  isSafeImageDataUrl,
+  isTauriDesktop,
+  openDesktopBrowserUrl,
+  setAuthToken,
+} from '../lib/api.ts';
 import {
   formatCloudError,
   getGoogleAuthFallbackUrl,
@@ -436,15 +443,38 @@ export function AuthGate({
                           ? 'Desktop WebView blocked the pop-up? Connect Google via your local browser window (syncs the same database):'
                           : 'Inside an embedded preview frame, Chrome blocks Google pop-ups. Open this app in a full browser tab to connect:'}
                       </span>
-                      <a
-                        href={fallbackUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-medium rounded-md whitespace-nowrap"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        <span>{isTauriDesktop() ? 'Open in Windows Browser' : 'Open in Full Tab'}</span>
-                      </a>
+                      {isTauriDesktop() ? (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            setError('');
+                            try {
+                              await openDesktopBrowserUrl(fallbackUrl);
+                              setNotice(
+                                `Opened ${fallbackUrl} in your Windows browser. Connect Google & Activate there, then return here to sign in.`
+                              );
+                            } catch (err) {
+                              setError(
+                                `${(err as Error).message} You can also open ${fallbackUrl} manually in Chrome or Edge.`
+                              );
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-medium rounded-md whitespace-nowrap cursor-pointer"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          <span>Open in Windows Browser</span>
+                        </button>
+                      ) : (
+                        <a
+                          href={fallbackUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-medium rounded-md whitespace-nowrap"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          <span>Open in Full Tab</span>
+                        </a>
+                      )}
                     </div>
                   );
                 })()}

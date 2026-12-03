@@ -174,6 +174,46 @@ fn get_backend_info(state: tauri::State<'_, BackendState>) -> BackendDiagnostics
     }
 }
 
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("http://localhost:")
+        || trimmed.starts_with("http://127.0.0.1:")
+        || trimmed.starts_with("https://"))
+    {
+        return Err("Only http://localhost, http://127.0.0.1, or https:// URLs can be opened.".to_string());
+    }
+    if trimmed.chars().any(|c| c.is_control() || matches!(c, '"' | '&' | '|' | '<' | '>' | '^')) {
+        return Err("URL contains invalid characters.".to_string());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", "start", "", trimmed]).creation_flags(CREATE_NO_WINDOW);
+        cmd.spawn().map_err(|e| format!("Failed to launch Windows browser: {}", e))?;
+        return Ok(());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("Failed to launch macOS browser: {}", e))?;
+        return Ok(());
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("Failed to launch browser: {}", e))?;
+        return Ok(());
+    }
+}
+
 fn main() {
     let app = tauri::Builder::default()
         .manage(BackendState(Mutex::new(BackendInner {
@@ -185,7 +225,7 @@ fn main() {
             log_path: String::new(),
             spawn_error: String::new(),
         })))
-        .invoke_handler(tauri::generate_handler![get_backend_info])
+        .invoke_handler(tauri::generate_handler![get_backend_info, open_external_url])
         .setup(|app| {
             #[cfg(not(debug_assertions))]
             {

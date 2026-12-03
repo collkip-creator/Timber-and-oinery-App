@@ -1,7 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { Check, Cloud, Copy, ExternalLink, KeyRound, Laptop, Lock, ShieldAlert, ShieldCheck, Unlock, X } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import { apiFetch, getOwnerToken, getTauriBackendPort, isTauriDesktop, setOwnerToken } from '../lib/api.ts';
+import {
+  apiFetch,
+  getOwnerToken,
+  getTauriBackendPort,
+  isTauriDesktop,
+  openDesktopBrowserUrl,
+  setOwnerToken,
+} from '../lib/api.ts';
 import {
   formatCloudError,
   getGoogleAuthFallbackUrl,
@@ -716,15 +723,34 @@ export function OwnerLicenseConsoleModal({
                       const fallbackUrl = getGoogleAuthFallbackUrl(isTauriDesktop(), getTauriBackendPort());
                       if (!fallbackUrl) return null;
                       return (
-                        <a
-                          href={fallbackUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-medium rounded whitespace-nowrap"
-                        >
-                          <ExternalLink className="w-3 h-3" />
-                          <span>{isTauriDesktop() ? 'Open in Browser' : 'Open Full Tab'}</span>
-                        </a>
+                        isTauriDesktop() ? (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              setError('');
+                              try {
+                                await openDesktopBrowserUrl(fallbackUrl);
+                                setSuccess(`Opened ${fallbackUrl} in your Windows browser.`);
+                              } catch (err) {
+                                setError(`${(err as Error).message} You can also open ${fallbackUrl} in Chrome/Edge.`);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-medium rounded whitespace-nowrap cursor-pointer"
+                          >
+                            <ExternalLink className="w-3 h-3" />
+                            <span>Open in Browser</span>
+                          </button>
+                        ) : (
+                          <a
+                            href={fallbackUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-medium rounded whitespace-nowrap"
+                          >
+                            <ExternalLink className="w-3 h-3" />
+                            <span>Open Full Tab</span>
+                          </a>
+                        )
                       );
                     })()}
                   <span className="text-[11px] font-mono text-slate-500">
