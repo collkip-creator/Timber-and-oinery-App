@@ -22,7 +22,14 @@ import {
   X,
 } from 'lucide-react';
 import { AuthGate } from './components/AuthGate.tsx';
-import { apiFetch, isSafeImageDataUrl, setAuthToken, setOwnerToken } from './lib/api.ts';
+import {
+  apiFetch,
+  isSafeImageDataUrl,
+  setAuthToken,
+  setOwnerToken,
+  syncTauriBackendDiagnostics,
+  type TauriBackendDiagnostics,
+} from './lib/api.ts';
 import type { AuthUser, LicenseStatusSummary, NavSectionId } from './types/erp.ts';
 import { DashboardView } from './views/DashboardView.tsx';
 import { TimberCatalogueView } from './views/TimberCatalogueView.tsx';
@@ -69,6 +76,7 @@ const NAV_ITEMS: NavItem[] = [
 export default function App() {
   const [bootChecked, setBootChecked] = useState(false);
   const [bootError, setBootError] = useState('');
+  const [bootDiag, setBootDiag] = useState<TauriBackendDiagnostics | null>(null);
   const [bootstrapped, setBootstrapped] = useState(false);
   const [branding, setBranding] = useState<{ businessName: string; businessLogo: string }>({
     businessName: 'Timber & Joinery ERP',
@@ -81,6 +89,8 @@ export default function App() {
 
   const checkAuthStatus = async (retries = 25) => {
     setBootError('');
+    setBootDiag(null);
+    await syncTauriBackendDiagnostics();
     for (let attempt = 0; attempt <= retries; attempt++) {
       try {
         const res = await apiFetch<{
@@ -94,9 +104,17 @@ export default function App() {
         setBootChecked(true);
         return;
       } catch (err) {
+        const diag = await syncTauriBackendDiagnostics();
+        if (diag && (diag.spawnError || diag.processExited)) {
+          setBootDiag(diag);
+          setBootError(diag.spawnError || `Local SQLite backend ${diag.processExited}`);
+          setBootChecked(true);
+          return;
+        }
         if (attempt < retries) {
           await new Promise((resolve) => setTimeout(resolve, 400));
         } else {
+          if (diag) setBootDiag(diag);
           setBootError((err as Error).message || 'Unable to connect to local SQLite backend.');
           setBootChecked(true);
         }
@@ -144,21 +162,34 @@ export default function App() {
   if (bootError) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-        <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-6 text-center space-y-4">
-          <TreePine className="w-8 h-8 text-emerald-700 mx-auto" />
-          <div>
+        <div className="max-w-lg w-full bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+          <div className="text-center space-y-2">
+            <TreePine className="w-8 h-8 text-emerald-700 mx-auto" />
             <h1 className="font-display text-lg font-semibold text-slate-900">
               Local Desktop Service Not Ready
             </h1>
-            <p className="text-sm text-slate-600 mt-1">
-              {bootError}. Ensure Node.js 22+ is installed on this Windows PC and retry connecting to the offline database.
+            <p className="text-sm text-slate-600">
+              {bootError}. Ensure Node.js 22+ is available and retry connecting to the local SQLite database.
             </p>
           </div>
+          {bootDiag && (
+            <div className="bg-slate-900 text-slate-200 rounded-lg p-3 text-xs font-mono space-y-1 overflow-x-auto">
+              <div>Port: {bootDiag.port}</div>
+              <div>Node: {bootDiag.nodeExe || '(unset)'} ({bootDiag.nodeExists ? 'found' : 'missing'})</div>
+              <div>Server: {bootDiag.serverEntry || '(unset)'} ({bootDiag.serverExists ? 'found' : 'missing'})</div>
+              {bootDiag.processExited && <div>Process: {bootDiag.processExited}</div>}
+              {bootDiag.logTail && (
+                <pre className="mt-2 pt-2 border-t border-slate-700 whitespace-pre-wrap text-amber-300">
+                  {bootDiag.logTail}
+                </pre>
+              )}
+            </div>
+          )}
           <button
             type="button"
             onClick={() => {
               setBootChecked(false);
-              void checkAuthStatus(4);
+              void checkAuthStatus(6);
             }}
             className="w-full py-2.5 px-4 bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-medium rounded-lg cursor-pointer"
           >

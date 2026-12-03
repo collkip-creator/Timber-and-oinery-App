@@ -17,6 +17,21 @@ export function getOwnerToken(): string | null {
   return memoryOwnerToken;
 }
 
+let tauriBackendPort = 3000;
+
+export interface TauriBackendDiagnostics {
+  port: number;
+  nodeExe: string;
+  nodeExists: boolean;
+  serverEntry: string;
+  serverExists: boolean;
+  dataDir: string;
+  logPath: string;
+  spawnError: string;
+  processExited: string | null;
+  logTail: string;
+}
+
 export function isTauriDesktop(): boolean {
   if (typeof window === 'undefined') return false;
   const proto = window.location.protocol;
@@ -29,9 +44,30 @@ export function isTauriDesktop(): boolean {
   );
 }
 
+export async function syncTauriBackendDiagnostics(): Promise<TauriBackendDiagnostics | null> {
+  if (typeof window === 'undefined') return null;
+  const internals = (
+    window as unknown as {
+      __TAURI_INTERNALS__?: {
+        invoke?: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+      };
+    }
+  ).__TAURI_INTERNALS__;
+  if (!internals?.invoke) return null;
+  try {
+    const info = await internals.invoke<TauriBackendDiagnostics>('get_backend_info');
+    if (info && typeof info.port === 'number' && info.port > 0) {
+      tauriBackendPort = info.port;
+    }
+    return info;
+  } catch {
+    return null;
+  }
+}
+
 export function resolveApiUrl(path: string): string {
   if (path.startsWith('/api') && isTauriDesktop()) {
-    return `http://127.0.0.1:3000${path}`;
+    return `http://127.0.0.1:${tauriBackendPort}${path}`;
   }
   return path;
 }

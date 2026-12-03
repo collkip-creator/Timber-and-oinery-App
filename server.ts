@@ -39,14 +39,21 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
 
+  const PORT = Number(process.env.PORT || 3000);
+  const HOST = process.env.HOST || '0.0.0.0';
+  const allowedOrigins = new Set(ALLOWED_DESKTOP_ORIGINS);
+  allowedOrigins.add(`http://127.0.0.1:${PORT}`);
+  allowedOrigins.add(`http://localhost:${PORT}`);
+
   // Baseline security headers & exact Tauri desktop origin support
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     const origin = req.headers.origin;
-    if (origin && ALLOWED_DESKTOP_ORIGINS.has(origin)) {
+    if (origin && allowedOrigins.has(origin)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Private-Network', 'true');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Owner-Authorization');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
       if (req.method === 'OPTIONS') {
@@ -85,8 +92,6 @@ async function startServer() {
     });
   }
 
-  const PORT = Number(process.env.PORT || 3000);
-  const HOST = process.env.HOST || '0.0.0.0';
   app.listen(PORT, HOST, () => {
     console.log(`Timber & Joinery ERP running on http://localhost:${PORT}`);
   });
