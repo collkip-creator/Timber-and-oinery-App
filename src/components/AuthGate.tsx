@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Lock, ShieldCheck, TreePine, UserCheck } from 'lucide-react';
+import { CloudDownload, Lock, ShieldCheck, TreePine, UserCheck } from 'lucide-react';
 import { apiFetch, isSafeImageDataUrl, setAuthToken } from '../lib/api.ts';
 import type { AuthUser } from '../types/erp.ts';
 
@@ -9,11 +9,25 @@ interface AuthGateProps {
     businessName: string;
     businessLogo: string;
   };
+  defaultCentralServerUrl?: string;
+  onOrganizationJoined?: (info: {
+    branding: { businessName: string; businessLogo: string };
+    bootstrapped: boolean;
+  }) => void;
   onAuthenticated: (user: AuthUser) => void;
 }
 
-export function AuthGate({ bootstrapped, branding, onAuthenticated }: AuthGateProps) {
+export function AuthGate({
+  bootstrapped,
+  branding,
+  defaultCentralServerUrl = '',
+  onOrganizationJoined,
+  onAuthenticated,
+}: AuthGateProps) {
+  const [setupTab, setSetupTab] = useState<'register' | 'join'>('register');
   const [isBootstrapMode, setIsBootstrapMode] = useState(!bootstrapped);
+
+  // New organization registration fields
   const [businessName, setBusinessName] = useState('');
   const [businessLocation, setBusinessLocation] = useState('');
   const [businessPhone, setBusinessPhone] = useState('');
@@ -22,16 +36,74 @@ export function AuthGate({ bootstrapped, branding, onAuthenticated }: AuthGatePr
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+
+  // Central organization join / optional initial link
+  const [centralServerUrl, setCentralServerUrl] = useState(defaultCentralServerUrl);
+  const [licenseKey, setLicenseKey] = useState('');
+  const [machineName, setMachineName] = useState('');
+
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     setIsBootstrapMode(!bootstrapped);
   }, [bootstrapped]);
 
+  useEffect(() => {
+    if (defaultCentralServerUrl && !centralServerUrl) {
+      setCentralServerUrl(defaultCentralServerUrl);
+    }
+  }, [defaultCentralServerUrl, centralServerUrl]);
+
+  const handleJoinOrganization = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setNotice('');
+    setLoading(true);
+    try {
+      const res = await apiFetch<{
+        joined: boolean;
+        hasSnapshot: boolean;
+        organizationName: string;
+        version: number;
+        bootstrapped: boolean;
+        branding: { businessName: string; businessLogo: string };
+      }>('/api/auth/join-organization', {
+        method: 'POST',
+        body: JSON.stringify({
+          centralServerUrl: centralServerUrl.trim(),
+          licenseKey: licenseKey.trim(),
+          machineName: machineName.trim() || undefined,
+        }),
+      });
+      onOrganizationJoined?.({
+        branding: res.branding,
+        bootstrapped: res.bootstrapped,
+      });
+      if (res.bootstrapped) {
+        setIsBootstrapMode(false);
+        setNotice(
+          `Synced with ${res.organizationName || res.branding.businessName} (v${res.version}). Sign in with your organisation username and password.`
+        );
+      } else {
+        setSetupTab('register');
+        setBusinessName(res.organizationName || '');
+        setNotice(
+          `Organisation licence activated (${res.organizationName}). Complete initial administrator setup below to start your central database.`
+        );
+      }
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setNotice('');
     if (isBootstrapMode) {
       if (businessName.trim().length < 2) {
         setError('Please enter your timber yard or business name.');
@@ -54,6 +126,9 @@ export function AuthGate({ bootstrapped, branding, onAuthenticated }: AuthGatePr
             fullName: fullName.trim(),
             email: email.trim(),
             password,
+            centralServerUrl: centralServerUrl.trim() || undefined,
+            licenseKey: licenseKey.trim() || undefined,
+            machineName: machineName.trim() || undefined,
           }
         : { username: username.trim(), password };
       const res = await apiFetch<{ token: string; user: AuthUser }>(endpoint, {
@@ -99,8 +174,8 @@ export function AuthGate({ bootstrapped, branding, onAuthenticated }: AuthGatePr
               Timber Inventory, Sales &amp; Manufacturing Ledger
             </h1>
             <p className="text-sm text-slate-300 mt-3 leading-relaxed">
-              Offline-first SQLite operations workstation for Kenyan timber yards and joinery workshops.
-              Every foot, cut, offcut, and finished product accounted for in KES.
+              Offline-first SQLite operations workstation with central organisation licensing and multi-machine cloud sync.
+              Work smoothly offline and sync automatically when online.
             </p>
           </div>
 
@@ -111,28 +186,81 @@ export function AuthGate({ bootstrapped, branding, onAuthenticated }: AuthGatePr
             </div>
             <div className="flex items-center justify-between">
               <span>Persistence Engine</span>
-              <span className="font-mono text-slate-200">Local SQLite WAL</span>
+              <span className="font-mono text-slate-200">Local SQLite + Central Sync</span>
             </div>
             <div className="flex items-center justify-between">
               <span>Operation Mode</span>
-              <span className="font-mono text-slate-200">100% Offline Desktop</span>
+              <span className="font-mono text-slate-200">Offline-First Desktop</span>
             </div>
           </div>
         </div>
 
         <div className="lg:col-span-7 p-8 lg:p-10">
+          {isBootstrapMode && (
+            <div className="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-lg mb-5">
+              <button
+                type="button"
+                onClick={() => {
+                  setSetupTab('register');
+                  setError('');
+                  setNotice('');
+                }}
+                className={`py-2 px-3 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                  setupTab === 'register'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                New Organisation Setup
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSetupTab('join');
+                  setError('');
+                  setNotice('');
+                }}
+                className={`py-2 px-3 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                  setupTab === 'join'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Join Existing Organisation
+              </button>
+            </div>
+          )}
+
           <div className="flex items-center gap-2 text-xs font-medium text-emerald-700">
-            {isBootstrapMode ? <ShieldCheck className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
-            <span>{isBootstrapMode ? 'New Installation · Offline Registration' : 'Authorized Staff Sign-In'}</span>
+            {!isBootstrapMode ? (
+              <Lock className="w-4 h-4" />
+            ) : setupTab === 'join' ? (
+              <CloudDownload className="w-4 h-4" />
+            ) : (
+              <ShieldCheck className="w-4 h-4" />
+            )}
+            <span>
+              {!isBootstrapMode
+                ? 'Authorized Staff Sign-In'
+                : setupTab === 'join'
+                  ? 'Link Computer to Organisation Licence'
+                  : 'New Installation · Registration'}
+            </span>
           </div>
 
           <h2 className="font-display text-xl font-semibold text-slate-900 mt-1.5">
-            {isBootstrapMode ? 'Register Your Business & Admin Account' : 'Sign in to Yard Operations'}
+            {!isBootstrapMode
+              ? 'Sign in to Yard Operations'
+              : setupTab === 'join'
+                ? 'Sync Accounts & Yard Data with Licence Key'
+                : 'Register Your Business & Admin Account'}
           </h2>
           <p className="text-sm text-slate-600 mt-1">
-            {isBootstrapMode
-              ? 'First-time setup on this computer. Register your timber yard and administrator credentials locally—no prior online login is required.'
-              : 'Enter your staff username or email and password to access your assigned workspace modules.'}
+            {!isBootstrapMode
+              ? 'Enter your staff username or email and password to access your assigned workspace modules.'
+              : setupTab === 'join'
+                ? 'Connect this PC to your organisation licence to automatically download staff accounts, inventory, and sales.'
+                : 'First-time setup on this computer. Register your timber yard and administrator credentials locally—no prior online login is required.'}
           </p>
 
           {error && (
@@ -140,131 +268,196 @@ export function AuthGate({ bootstrapped, branding, onAuthenticated }: AuthGatePr
               {error}
             </div>
           )}
+          {notice && (
+            <div className="mt-4 p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-sm text-emerald-800">
+              {notice}
+            </div>
+          )}
 
-          <form onSubmit={handleSubmit} className="mt-6 space-y-4">
-            {isBootstrapMode && (
-              <>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Business / Timber Yard Name</label>
-                  <input
-                    type="text"
-                    required
-                    value={businessName}
-                    onChange={(e) => setBusinessName(e.target.value)}
-                    placeholder="e.g. Nakuru Timber & Joinery Yard"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
-                  />
-                </div>
+          {isBootstrapMode && setupTab === 'join' ? (
+            <form onSubmit={handleJoinOrganization} className="mt-6 space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Central Hub URL</label>
+                <input
+                  type="url"
+                  required
+                  value={centralServerUrl}
+                  onChange={(e) => setCentralServerUrl(e.target.value)}
+                  placeholder="https://your-central-server.run.app"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                />
+              </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Yard Location (Optional)</label>
-                    <input
-                      type="text"
-                      value={businessLocation}
-                      onChange={(e) => setBusinessLocation(e.target.value)}
-                      placeholder="e.g. Industrial Area, Nairobi"
-                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Business Phone (Optional)</label>
-                    <input
-                      type="text"
-                      value={businessPhone}
-                      onChange={(e) => setBusinessPhone(e.target.value)}
-                      placeholder="+254 700 000 000"
-                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
-                    />
-                  </div>
-                </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Organisation Licence Key
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  value={licenseKey}
+                  onChange={(e) => setLicenseKey(e.target.value)}
+                  placeholder="Paste HTJ1.... organisation licence key"
+                  className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                />
+              </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Computer / Branch Name (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={machineName}
+                  onChange={(e) => setMachineName(e.target.value)}
+                  placeholder="e.g. Front Counter PC 2"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-sm font-medium rounded-lg transition-colors cursor-pointer"
+              >
+                <CloudDownload className="w-4 h-4" />
+                <span>{loading ? 'Verifying Licence & Syncing Data...' : 'Activate Licence & Sync Data'}</span>
+              </button>
+            </form>
+          ) : (
+            <form onSubmit={handleSubmit} className="mt-6 space-y-4">
+              {isBootstrapMode && (
+                <>
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Administrator Full Name</label>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Business / Timber Yard Name</label>
                     <input
                       type="text"
                       required
-                      value={fullName}
-                      onChange={(e) => setFullName(e.target.value)}
-                      placeholder="e.g. Samuel Mwangi"
+                      value={businessName}
+                      onChange={(e) => setBusinessName(e.target.value)}
+                      placeholder="e.g. Nakuru Timber & Joinery Yard"
                       className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
                     />
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Email (Optional)</label>
-                    <input
-                      type="email"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="owner@yourtimberyard.co.ke"
-                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
-                    />
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">Yard Location (Optional)</label>
+                      <input
+                        type="text"
+                        value={businessLocation}
+                        onChange={(e) => setBusinessLocation(e.target.value)}
+                        placeholder="e.g. Industrial Area, Nairobi"
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">Business Phone (Optional)</label>
+                      <input
+                        type="text"
+                        value={businessPhone}
+                        onChange={(e) => setBusinessPhone(e.target.value)}
+                        placeholder="+254 700 000 000"
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                      />
+                    </div>
                   </div>
-                </div>
-              </>
-            )}
 
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                {isBootstrapMode ? 'Admin Username' : 'Username or Email'}
-              </label>
-              <input
-                type="text"
-                required
-                autoComplete="username"
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                placeholder={isBootstrapMode ? 'Choose a username (min. 3 characters)' : 'Enter username or email'}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
-              />
-            </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">Administrator Full Name</label>
+                      <input
+                        type="text"
+                        required
+                        value={fullName}
+                        onChange={(e) => setFullName(e.target.value)}
+                        placeholder="e.g. Samuel Mwangi"
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">Email (Optional)</label>
+                      <input
+                        type="email"
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        placeholder="owner@yourtimberyard.co.ke"
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
 
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Password</label>
-              <input
-                type="password"
-                required
-                minLength={6}
-                autoComplete={isBootstrapMode ? 'new-password' : 'current-password'}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Minimum 6 characters"
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
-              />
-            </div>
-
-            {isBootstrapMode && (
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Confirm Password</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  {isBootstrapMode ? 'Admin Username' : 'Username or Email'}
+                </label>
+                <input
+                  type="text"
+                  required
+                  autoComplete="username"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  placeholder={isBootstrapMode ? 'Choose a username (min. 3 characters)' : 'Enter username or email'}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Password</label>
                 <input
                   type="password"
                   required
                   minLength={6}
-                  autoComplete="new-password"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="Re-enter password"
+                  autoComplete={isBootstrapMode ? 'new-password' : 'current-password'}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Minimum 6 characters"
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
                 />
               </div>
-            )}
 
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-sm font-medium rounded-lg transition-colors cursor-pointer"
-            >
-              <UserCheck className="w-4 h-4" />
-              <span>
-                {loading
-                  ? 'Creating Local Account...'
-                  : isBootstrapMode
-                    ? 'Complete Registration & Start Workspace'
-                    : 'Sign In'}
-              </span>
-            </button>
-          </form>
+              {isBootstrapMode && (
+                <>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Confirm Password</label>
+                    <input
+                      type="password"
+                      required
+                      minLength={6}
+                      autoComplete="new-password"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder="Re-enter password"
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                    />
+                  </div>
+
+                  {licenseKey && (
+                    <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-600">
+                      Organisation licence key ready to activate and publish upon setup.
+                    </div>
+                  )}
+                </>
+              )}
+
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-sm font-medium rounded-lg transition-colors cursor-pointer"
+              >
+                <UserCheck className="w-4 h-4" />
+                <span>
+                  {loading
+                    ? 'Creating Local Account...'
+                    : isBootstrapMode
+                      ? 'Complete Registration & Start Workspace'
+                      : 'Sign In'}
+                </span>
+              </button>
+            </form>
+          )}
         </div>
       </div>
     </div>

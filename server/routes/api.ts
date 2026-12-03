@@ -16,10 +16,38 @@ import * as mfg from '../services/manufacturingService.ts';
 import * as reports from '../services/reportsService.ts';
 import * as backups from '../services/backupService.ts';
 import * as licensing from '../services/licenseService.ts';
+import * as sync from '../services/syncService.ts';
 import { nowNairobiISO } from '../utils/time.ts';
 
 export function createApiRouter() {
   const router = express.Router();
+
+  // Track successful local writes so offline changes queue for central sync automatically
+  router.use((req, res, next) => {
+    const method = req.method.toUpperCase();
+    const isWrite = method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
+    const skipAutoDirty =
+      req.path.startsWith('/central/') ||
+      req.path.startsWith('/sync/') ||
+      req.path.startsWith('/owner/') ||
+      req.path === '/auth/login' ||
+      req.path === '/auth/join-organization';
+
+    if (isWrite && !skipAutoDirty) {
+      res.on('finish', () => {
+        if (res.statusCode >= 200 && res.statusCode < 300) {
+          try {
+            const db = getDb();
+            sync.markLocalDataDirty(db);
+            sync.scheduleDebouncedBackgroundSync();
+          } catch {
+            // ignore background sync scheduling failure
+          }
+        }
+      });
+    }
+    next();
+  });
 
   // ---- Health & Auth ----
   router.get('/health', (_req, res) => {
@@ -30,14 +58,92 @@ export function createApiRouter() {
 
   router.get('/auth/status', (_req, res) => {
     const db = getDb();
-    res.json(getAuthStatus(db));
+    const authStatus = getAuthStatus(db);
+    const syncStatus = sync.getSyncStatus(db);
+    res.json({
+      ...authStatus,
+      defaultCentralServerUrl: syncStatus.centralServerUrl,
+    });
   });
 
-  router.post('/auth/bootstrap', (req, res) => {
+  router.post('/auth/bootstrap', async (req, res) => {
     try {
       const db = getDb();
       const result = bootstrapFirstAdmin(db, req.body);
+
+      const centralUrl = String(req.body?.centralServerUrl || '').trim();
+      const licenseKey = String(req.body?.licenseKey || '').trim();
+      const machineName = String(req.body?.machineName || '').trim();
+
+      if (centralUrl || machineName) {
+        sync.configureSyncSettings(db, { id: result.user.id, username: result.user.username }, {
+          centralServerUrl: centralUrl || undefined,
+          machineName: machineName || undefined,
+        });
+      }
+      if (licenseKey) {
+        if (centralUrl) {
+          await sync.verifyWithCentralServer(db, centralUrl).catch(() => null);
+          // Attempt remote verification if public key wasn't already local before activating
+          const verifyRes = await fetch(`${sync.validateCentralSyncUrl(centralUrl)}/api/central/licenses/verify`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              licenseKey,
+              installationId: licensing.getLicenseStatus(db).installationId,
+              machineName: machineName || undefined,
+            }),
+            signal: AbortSignal.timeout(8000),
+          }).catch(() => null);
+          if (verifyRes && verifyRes.ok) {
+            const verifyJson = (await verifyRes.json()) as sync.CentralVerifyResult;
+            if (!verifyJson.valid) {
+              throw new Error(verifyJson.reason || 'Licence rejected by Central Server.');
+            }
+            if (verifyJson.ownerPublicKeyPem) {
+              licensing.pinCentralPublicKeyIfUnset(db, verifyJson.ownerPublicKeyPem);
+            }
+          }
+        }
+        licensing.activateLicenseKey(db, { id: result.user.id, username: result.user.username }, licenseKey);
+        sync.markLocalDataDirty(db);
+        if (centralUrl || sync.getSyncStatus(db).centralServerUrl) {
+          await sync.syncNowWithCentral(db, centralUrl || undefined).catch(() => null);
+        }
+      }
+
       res.status(201).json(result);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  router.post('/auth/join-organization', async (req, res) => {
+    try {
+      const db = getDb();
+      const authStatus = getAuthStatus(db);
+      if (authStatus.bootstrapped) {
+        // Require existing Admin permission if this machine already has local user accounts
+        const header = req.headers.authorization;
+        const rawToken = header && header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+        const { verifyToken } = await import('../services/authService.ts');
+        const payload = rawToken ? verifyToken(rawToken) : null;
+        const caller = payload ? loadUserWithPermissions(db, payload.userId) : null;
+        if (!caller || !caller.permissions.includes('settings.manage')) {
+          res.status(409).json({
+            error:
+              'This computer already has local accounts. Sign in as Admin and use Central Sync in Settings, or use a fresh installation.',
+          });
+          return;
+        }
+      }
+
+      const result = await sync.joinOrganizationWithLicense(db, {
+        centralServerUrl: String(req.body?.centralServerUrl || ''),
+        licenseKey: String(req.body?.licenseKey || ''),
+        machineName: req.body?.machineName ? String(req.body.machineName) : undefined,
+      });
+      res.json(result);
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
     }
@@ -667,6 +773,125 @@ export function createApiRouter() {
       res.json(status);
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  router.get('/owner/central/fleet', requireAuth, licensing.requireOwnerAuth, (_req, res) => {
+    try {
+      res.json(licensing.listCentralFleet(getDb()));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  router.post('/owner/central/licenses/:licenseId/suspend', requireAuth, licensing.requireOwnerAuth, (req: licensing.OwnerAuthenticatedRequest, res) => {
+    try {
+      res.json(licensing.setCentralLicenseSuspension(getDb(), req.user!, String(req.params.licenseId), req.body || {}));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  router.post('/owner/central/machines/:installationId/status', requireAuth, licensing.requireOwnerAuth, (req: licensing.OwnerAuthenticatedRequest, res) => {
+    try {
+      const nextStatus = req.body?.status === 'DISABLED' ? 'DISABLED' : 'ACTIVE';
+      res.json(licensing.toggleCentralMachineStatus(getDb(), req.user!, String(req.params.installationId), nextStatus));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  // ---- Client Cloud Sync & Online Verification ----
+  router.get('/sync/status', requireAuth, (_req, res) => {
+    const db = getDb();
+    res.json({
+      syncStatus: sync.getSyncStatus(db),
+      licenseStatus: licensing.getLicenseStatus(db),
+    });
+  });
+
+  router.put('/sync/config', requireAuth, requirePermission('settings.manage'), (req: AuthenticatedRequest, res) => {
+    try {
+      const db = getDb();
+      const syncStatus = sync.configureSyncSettings(db, req.user!, {
+        centralServerUrl: req.body?.centralServerUrl,
+        machineName: req.body?.machineName,
+      });
+      res.json({ syncStatus, licenseStatus: licensing.getLicenseStatus(db) });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  router.post('/sync/verify', requireAuth, async (req, res) => {
+    try {
+      const db = getDb();
+      const result = await sync.verifyWithCentralServer(
+        db,
+        req.body?.centralServerUrl ? String(req.body.centralServerUrl) : undefined
+      );
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  router.post('/sync/now', requireAuth, async (req, res) => {
+    try {
+      const db = getDb();
+      const result = await sync.syncNowWithCentral(
+        db,
+        req.body?.centralServerUrl ? String(req.body.centralServerUrl) : undefined
+      );
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  // ---- Central Hub Endpoints (Called over Internet by Desktop Clients) ----
+  router.post('/central/licenses/verify', (req, res) => {
+    try {
+      const result = sync.handleCentralVerifyLicense(getDb(), req.body || {});
+      res.json(result);
+    } catch (err) {
+      res.status(403).json({ error: (err as Error).message });
+    }
+  });
+
+  router.get('/central/sync/pull', (req, res) => {
+    try {
+      const licenseKey = String(req.headers['x-license-key'] || '');
+      const installationId = String(req.headers['x-installation-id'] || '');
+      const machineName = String(req.headers['x-machine-name'] || '');
+      const result = sync.handleCentralPullSync(getDb(), { licenseKey, installationId, machineName });
+      if (!result.valid) {
+        res.status(403).json(result);
+        return;
+      }
+      res.json(result);
+    } catch (err) {
+      res.status(403).json({ error: (err as Error).message });
+    }
+  });
+
+  router.post('/central/sync/push', (req, res) => {
+    try {
+      const licenseKey = String(req.headers['x-license-key'] || '');
+      const installationId = String(req.headers['x-installation-id'] || '');
+      const machineName = String(req.headers['x-machine-name'] || '');
+      const result = sync.handleCentralPushSync(
+        getDb(),
+        { licenseKey, installationId, machineName },
+        req.body || {}
+      );
+      if (!result.valid) {
+        res.status(403).json(result);
+        return;
+      }
+      res.json(result);
+    } catch (err) {
+      res.status(403).json({ error: (err as Error).message });
     }
   });
 

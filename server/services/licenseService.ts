@@ -20,9 +20,11 @@ export interface LicensePayload {
   v: 1;
   licenseId: string;
   installationId: string;
+  organizationId?: string;
   licenseeName: string;
   plan: LicensePlan;
   maxUsers: number;
+  maxMachines?: number;
   issuedAt: string;
   expiresAt: string | null;
 }
@@ -34,8 +36,10 @@ export interface LicenseStatusSummary {
   reason: string;
   plan: LicensePlan;
   licenseId: string;
+  organizationId: string;
   licenseeName: string;
   maxUsers: number;
+  maxMachines: number;
   activeUsers: number;
   issuedAt: string | null;
   expiresAt: string | null;
@@ -44,6 +48,9 @@ export interface LicenseStatusSummary {
   trialDays: number;
   isSuspended: boolean;
   suspensionReason: string;
+  lastOnlineCheckAt: string | null;
+  onlineStatus: string;
+  onlineStatusReason: string;
   activatedAt: string | null;
   hasSignedKey: boolean;
 }
@@ -132,8 +139,9 @@ export function ensureLicenseRow(db: DatabaseSync): void {
   db.prepare(`
     INSERT OR IGNORE INTO license_state (
       id, installation_id, trial_started_at, trial_days, license_key, license_id,
-      licensee_name, plan, max_users, is_suspended, suspension_reason, updated_at
-    ) VALUES (1, ?, ?, 14, '', '', ?, 'TRIAL', 5, 0, '', ?)
+      organization_id, organization_name, licensee_name, plan, max_users, max_machines,
+      is_suspended, suspension_reason, online_status, online_status_reason, updated_at
+    ) VALUES (1, ?, ?, 14, '', '', '', '', ?, 'TRIAL', 5, 1, 0, '', '', '', ?)
   `).run(generateInstallationId(), today, (bizRow?.value || 'Highland Timber & Joinery Ltd').trim(), now);
 }
 
@@ -157,9 +165,15 @@ export function getOwnerControlStatus(db: DatabaseSync): {
       }
     | undefined;
 
-  // If a build is configured strictly with LICENSE_PUBLIC_KEY only (and no private/master key),
-  // it operates in Customer Verify-Only mode and cannot issue or sign licences locally.
+  // Verify-only customer mode: LICENSE_PUBLIC_KEY without private/master key, OR public key pinned from central hub
   const envPublicKeyOnly = Boolean(envPublic) && !envPrivate && !envMaster;
+  const centralPinnedOnly =
+    Boolean(ownerRow?.public_key_pem) &&
+    ownerRow?.owner_email === 'central-verified' &&
+    !ownerRow?.owner_passcode_hash &&
+    !ownerRow?.encrypted_private_key &&
+    !envPrivate &&
+    !envMaster;
   const ownerClaimed = Boolean(ownerRow && (ownerRow.owner_passcode_hash || ownerRow.encrypted_private_key));
   const publicKeyPem = envPublic || ownerRow?.public_key_pem || '';
 
@@ -167,7 +181,7 @@ export function getOwnerControlStatus(db: DatabaseSync): {
     ownerClaimed,
     envKeyConfigured: envMaster,
     envPrivateKeyConfigured: Boolean(envPrivate),
-    canIssueLicenses: !envPublicKeyOnly,
+    canIssueLicenses: !envPublicKeyOnly && !centralPinnedOnly,
     ownerEmail: ownerRow?.owner_email || '',
     publicKeyPem,
   };
@@ -180,6 +194,22 @@ export function getVerificationPublicKey(db: DatabaseSync): string {
     | { public_key_pem: string }
     | undefined;
   return ownerRow?.public_key_pem || '';
+}
+
+export function pinCentralPublicKeyIfUnset(db: DatabaseSync, publicKeyPem: string): void {
+  const cleanPem = normalizePem(publicKeyPem);
+  if (!cleanPem || !cleanPem.includes('BEGIN PUBLIC KEY')) return;
+  const existing = getVerificationPublicKey(db);
+  if (existing) return;
+  const now = nowNairobiISO();
+  db.prepare(`
+    INSERT INTO owner_licensing (
+      id, owner_email, owner_passcode_hash, public_key_pem, encrypted_private_key, claimed_at, updated_at
+    ) VALUES (1, 'central-verified', '', ?, '', NULL, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      public_key_pem = CASE WHEN owner_licensing.public_key_pem = '' THEN excluded.public_key_pem ELSE owner_licensing.public_key_pem END,
+      updated_at = excluded.updated_at
+  `).run(cleanPem, now);
 }
 
 export function signLicensePayload(payload: LicensePayload, privateKeyPem: string): string {
@@ -242,13 +272,19 @@ export function getLicenseStatus(db: DatabaseSync): LicenseStatusSummary {
     trial_days: number;
     license_key: string;
     license_id: string;
+    organization_id: string;
+    organization_name: string;
     licensee_name: string;
     plan: LicensePlan;
     max_users: number;
+    max_machines: number;
     issued_at: string | null;
     expires_at: string | null;
     is_suspended: number;
     suspension_reason: string;
+    last_online_check_at: string | null;
+    online_status: string;
+    online_status_reason: string;
     activated_at: string | null;
   };
 
@@ -256,17 +292,26 @@ export function getLicenseStatus(db: DatabaseSync): LicenseStatusSummary {
   const activeUsers = Number(activeUsersRow?.cnt ?? 0);
   const today = todayNairobi();
   const hasSignedKey = Boolean(row.license_key && row.license_key.trim() !== '');
+  const baseOrgId = row.organization_id || '';
+  const baseMaxMachines = Number(row.max_machines || 1);
+  const onlineMeta = {
+    lastOnlineCheckAt: row.last_online_check_at || null,
+    onlineStatus: row.online_status || '',
+    onlineStatusReason: row.online_status_reason || '',
+  };
 
   if (row.is_suspended === 1) {
     return {
       installationId: row.installation_id,
-      status: 'SUSPENDED',
+      status: row.online_status === 'REVOKED' ? 'REVOKED' : 'SUSPENDED',
       isOperational: false,
       reason: row.suspension_reason || 'Licence suspended by the App Owner.',
       plan: row.plan || 'TRIAL',
       licenseId: row.license_id,
+      organizationId: baseOrgId,
       licenseeName: row.licensee_name,
       maxUsers: row.max_users,
+      maxMachines: baseMaxMachines,
       activeUsers,
       issuedAt: row.issued_at,
       expiresAt: row.expires_at,
@@ -275,6 +320,7 @@ export function getLicenseStatus(db: DatabaseSync): LicenseStatusSummary {
       trialDays: row.trial_days,
       isSuspended: true,
       suspensionReason: row.suspension_reason || 'Suspended by App Owner',
+      ...onlineMeta,
       activatedAt: row.activated_at,
       hasSignedKey,
     };
@@ -288,20 +334,32 @@ export function getLicenseStatus(db: DatabaseSync): LicenseStatusSummary {
         throw new Error(`Licence key is bound to installation ${payload.installationId}.`);
       }
 
-      // Check local owner revocation registry if present
+      const orgId = payload.organizationId || baseOrgId || payload.licenseId;
+      const maxMachines = Number(payload.maxMachines || baseMaxMachines || (payload.installationId === '*' ? 5 : 1));
+
+      // Check local owner revocation registry or central license registry if hosted locally
       const issuedRow = db
         .prepare('SELECT status FROM issued_licenses WHERE license_id = ?')
         .get(payload.licenseId) as { status: string } | undefined;
-      if (issuedRow && issuedRow.status === 'REVOKED') {
+      const centralRow = db
+        .prepare('SELECT status, status_reason FROM central_licenses WHERE license_id = ?')
+        .get(payload.licenseId) as { status: string; status_reason: string } | undefined;
+
+      const effectiveOnlineStatus = row.online_status || (centralRow?.status && centralRow.status !== 'ACTIVE' ? centralRow.status : '');
+      const effectiveOnlineReason = row.online_status_reason || centralRow?.status_reason || '';
+
+      if ((issuedRow && issuedRow.status === 'REVOKED') || effectiveOnlineStatus === 'REVOKED') {
         return {
           installationId: row.installation_id,
           status: 'REVOKED',
           isOperational: false,
-          reason: 'This licence key has been revoked by the App Owner.',
+          reason: effectiveOnlineReason || 'This licence key has been revoked by the App Owner.',
           plan: payload.plan,
           licenseId: payload.licenseId,
+          organizationId: orgId,
           licenseeName: payload.licenseeName,
           maxUsers: payload.maxUsers,
+          maxMachines,
           activeUsers,
           issuedAt: payload.issuedAt,
           expiresAt: payload.expiresAt,
@@ -310,6 +368,37 @@ export function getLicenseStatus(db: DatabaseSync): LicenseStatusSummary {
           trialDays: row.trial_days,
           isSuspended: false,
           suspensionReason: '',
+          ...onlineMeta,
+          activatedAt: row.activated_at,
+          hasSignedKey: true,
+        };
+      }
+
+      if (
+        effectiveOnlineStatus === 'SUSPENDED' ||
+        effectiveOnlineStatus === 'MACHINE_DISABLED' ||
+        effectiveOnlineStatus === 'SEAT_LIMIT'
+      ) {
+        return {
+          installationId: row.installation_id,
+          status: 'SUSPENDED',
+          isOperational: false,
+          reason: effectiveOnlineReason || 'Licence access suspended by Central Licensing server.',
+          plan: payload.plan,
+          licenseId: payload.licenseId,
+          organizationId: orgId,
+          licenseeName: payload.licenseeName,
+          maxUsers: payload.maxUsers,
+          maxMachines,
+          activeUsers,
+          issuedAt: payload.issuedAt,
+          expiresAt: payload.expiresAt,
+          daysRemaining: 0,
+          trialStartedAt: row.trial_started_at,
+          trialDays: row.trial_days,
+          isSuspended: true,
+          suspensionReason: effectiveOnlineReason || 'Suspended by Central Licensing',
+          ...onlineMeta,
           activatedAt: row.activated_at,
           hasSignedKey: true,
         };
@@ -325,8 +414,10 @@ export function getLicenseStatus(db: DatabaseSync): LicenseStatusSummary {
             reason: `Licence expired on ${payload.expiresAt}. Contact the App Owner for a renewal key.`,
             plan: payload.plan,
             licenseId: payload.licenseId,
+            organizationId: orgId,
             licenseeName: payload.licenseeName,
             maxUsers: payload.maxUsers,
+            maxMachines,
             activeUsers,
             issuedAt: payload.issuedAt,
             expiresAt: payload.expiresAt,
@@ -335,6 +426,7 @@ export function getLicenseStatus(db: DatabaseSync): LicenseStatusSummary {
             trialDays: row.trial_days,
             isSuspended: false,
             suspensionReason: '',
+            ...onlineMeta,
             activatedAt: row.activated_at,
             hasSignedKey: true,
           };
@@ -346,8 +438,10 @@ export function getLicenseStatus(db: DatabaseSync): LicenseStatusSummary {
           reason: '',
           plan: payload.plan,
           licenseId: payload.licenseId,
+          organizationId: orgId,
           licenseeName: payload.licenseeName,
           maxUsers: payload.maxUsers,
+          maxMachines,
           activeUsers,
           issuedAt: payload.issuedAt,
           expiresAt: payload.expiresAt,
@@ -356,6 +450,7 @@ export function getLicenseStatus(db: DatabaseSync): LicenseStatusSummary {
           trialDays: row.trial_days,
           isSuspended: false,
           suspensionReason: '',
+          ...onlineMeta,
           activatedAt: row.activated_at,
           hasSignedKey: true,
         };
@@ -368,8 +463,10 @@ export function getLicenseStatus(db: DatabaseSync): LicenseStatusSummary {
         reason: '',
         plan: payload.plan,
         licenseId: payload.licenseId,
+        organizationId: orgId,
         licenseeName: payload.licenseeName,
         maxUsers: payload.maxUsers,
+        maxMachines,
         activeUsers,
         issuedAt: payload.issuedAt,
         expiresAt: null,
@@ -378,6 +475,7 @@ export function getLicenseStatus(db: DatabaseSync): LicenseStatusSummary {
         trialDays: row.trial_days,
         isSuspended: false,
         suspensionReason: '',
+        ...onlineMeta,
         activatedAt: row.activated_at,
         hasSignedKey: true,
       };
@@ -389,8 +487,10 @@ export function getLicenseStatus(db: DatabaseSync): LicenseStatusSummary {
         reason: (err as Error).message,
         plan: row.plan || 'STANDARD',
         licenseId: row.license_id,
+        organizationId: baseOrgId,
         licenseeName: row.licensee_name,
         maxUsers: row.max_users,
+        maxMachines: baseMaxMachines,
         activeUsers,
         issuedAt: row.issued_at,
         expiresAt: row.expires_at,
@@ -399,6 +499,7 @@ export function getLicenseStatus(db: DatabaseSync): LicenseStatusSummary {
         trialDays: row.trial_days,
         isSuspended: false,
         suspensionReason: '',
+        ...onlineMeta,
         activatedAt: row.activated_at,
         hasSignedKey: true,
       };
@@ -419,8 +520,10 @@ export function getLicenseStatus(db: DatabaseSync): LicenseStatusSummary {
       : `Evaluation trial (${row.trial_days} days) ended. Enter a licence key issued by the App Owner to continue.`,
     plan: 'TRIAL',
     licenseId: '',
+    organizationId: baseOrgId,
     licenseeName: row.licensee_name,
     maxUsers: row.max_users,
+    maxMachines: baseMaxMachines,
     activeUsers,
     issuedAt: row.trial_started_at,
     expiresAt: null,
@@ -429,6 +532,7 @@ export function getLicenseStatus(db: DatabaseSync): LicenseStatusSummary {
     trialDays: row.trial_days,
     isSuspended: false,
     suspensionReason: '',
+    ...onlineMeta,
     activatedAt: null,
     hasSignedKey: false,
   };
@@ -464,18 +568,25 @@ export function activateLicenseKey(
     throw new Error(`This licence key expired on ${payload.expiresAt}.`);
   }
 
+  const orgId = payload.organizationId || payload.licenseId;
+  const maxMachines = Number(payload.maxMachines || (payload.installationId === '*' ? 5 : 1));
   const now = nowNairobiISO();
   db.prepare(`
     UPDATE license_state SET
       license_key = ?,
       license_id = ?,
+      organization_id = ?,
+      organization_name = ?,
       licensee_name = ?,
       plan = ?,
       max_users = ?,
+      max_machines = ?,
       issued_at = ?,
       expires_at = ?,
       is_suspended = 0,
       suspension_reason = '',
+      online_status = 'ACTIVE',
+      online_status_reason = '',
       activated_by = ?,
       activated_at = ?,
       updated_at = ?
@@ -483,9 +594,12 @@ export function activateLicenseKey(
   `).run(
     licenseKey.trim(),
     payload.licenseId,
+    orgId,
+    payload.licenseeName,
     payload.licenseeName,
     payload.plan,
     payload.maxUsers,
+    maxMachines,
     payload.issuedAt,
     payload.expiresAt,
     actor.id,
@@ -493,9 +607,16 @@ export function activateLicenseKey(
     now
   );
 
+  // Align local sync_state organization_id if sync_state row exists
+  db.prepare(`
+    UPDATE sync_state SET organization_id = ?, updated_at = ? WHERE id = 1
+  `).run(orgId, now);
+
   logAudit(db, actor, 'ACTIVATE_LICENSE', 'license_state', payload.licenseId, {
     plan: payload.plan,
+    organizationId: orgId,
     maxUsers: payload.maxUsers,
+    maxMachines,
     expiresAt: payload.expiresAt,
     licenseeName: payload.licenseeName,
   });
@@ -691,24 +812,30 @@ export function issueOwnerLicense(
   actor: { id: number | null; username: string },
   input: {
     installationId: string;
+    organizationId?: string;
     licenseeName: string;
     plan: LicensePlan;
     maxUsers: number;
+    maxMachines?: number;
+    multiMachine?: boolean;
     expiresAt?: string | null;
     notes?: string;
     applyImmediately?: boolean;
   }
 ) {
-  const installationId = (input.installationId || '').trim();
+  const multiMachine = Boolean(input.multiMachine) || (input.installationId || '').trim() === '*';
+  const installationId = multiMachine ? '*' : (input.installationId || '').trim();
   const licenseeName = (input.licenseeName || '').trim();
   const maxUsers = Math.round(Number(input.maxUsers));
+  const maxMachines = Math.round(Number(input.maxMachines ?? (multiMachine ? 5 : 1)));
   const allowedPlans: LicensePlan[] = ['TRIAL', 'STANDARD', 'PRO_YARD', 'ENTERPRISE'];
   if (!allowedPlans.includes(input.plan)) {
     throw new Error('Invalid licence plan.');
   }
-  if (!installationId) throw new Error('Target Installation ID (or * for wildcard) is required.');
+  if (!installationId) throw new Error('Target Installation ID (or * for organisation multi-machine) is required.');
   if (licenseeName.length < 2) throw new Error('Licensee business name is required.');
   if (!(maxUsers > 0 && maxUsers <= 1000)) throw new Error('Max users must be between 1 and 1000.');
+  if (!(maxMachines > 0 && maxMachines <= 500)) throw new Error('Max machines must be between 1 and 500.');
 
   const expiresAt = input.expiresAt && input.expiresAt.trim() !== '' ? input.expiresAt.trim() : null;
   if (expiresAt && !/^\d{4}-\d{2}-\d{2}$/.test(expiresAt)) {
@@ -716,15 +843,18 @@ export function issueOwnerLicense(
   }
 
   const licenseId = generateRefCode('LIC');
+  const organizationId = (input.organizationId || '').trim() || generateRefCode('ORG');
   const issuedAt = todayNairobi();
   const now = nowNairobiISO();
   const payload: LicensePayload = {
     v: 1,
     licenseId,
     installationId,
+    organizationId,
     licenseeName,
     plan: input.plan,
     maxUsers,
+    maxMachines,
     issuedAt,
     expiresAt,
   };
@@ -733,15 +863,17 @@ export function issueOwnerLicense(
   return runTransaction(db, () => {
     db.prepare(`
       INSERT INTO issued_licenses (
-        license_id, installation_id, licensee_name, plan, max_users,
+        license_id, installation_id, organization_id, licensee_name, plan, max_users, max_machines,
         issued_at, expires_at, license_key, status, notes, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)
     `).run(
       licenseId,
       installationId,
+      organizationId,
       licenseeName,
       input.plan,
       maxUsers,
+      maxMachines,
       issuedAt,
       expiresAt,
       licenseKey,
@@ -749,11 +881,40 @@ export function issueOwnerLicense(
       now
     );
 
+    db.prepare(`
+      INSERT INTO central_licenses (
+        license_id, organization_id, organization_name, plan, max_users, max_machines,
+        issued_at, expires_at, license_key, status, status_reason, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', '', ?)
+      ON CONFLICT(license_id) DO UPDATE SET
+        organization_id = excluded.organization_id,
+        organization_name = excluded.organization_name,
+        plan = excluded.plan,
+        max_users = excluded.max_users,
+        max_machines = excluded.max_machines,
+        expires_at = excluded.expires_at,
+        license_key = excluded.license_key,
+        updated_at = excluded.updated_at
+    `).run(
+      licenseId,
+      organizationId,
+      licenseeName,
+      input.plan,
+      maxUsers,
+      maxMachines,
+      issuedAt,
+      expiresAt,
+      licenseKey,
+      now
+    );
+
     logAudit(db, actor, 'OWNER_ISSUE_LICENSE', 'issued_licenses', licenseId, {
       installationId,
+      organizationId,
       licenseeName,
       plan: input.plan,
       maxUsers,
+      maxMachines,
       expiresAt,
     });
 
@@ -767,7 +928,7 @@ export function issueOwnerLicense(
     }
 
     const record = db.prepare('SELECT * FROM issued_licenses WHERE license_id = ?').get(licenseId);
-    return { license: record, licenseKey, appliedStatus };
+    return { license: record, licenseKey, organizationId, appliedStatus };
   });
 }
 
@@ -777,26 +938,112 @@ export function revokeOwnerLicense(
   licenseId: string,
   reason = 'Revoked by App Owner'
 ) {
+  const cleanReason = reason.trim() || 'Revoked by App Owner';
   const row = db.prepare('SELECT * FROM issued_licenses WHERE license_id = ?').get(licenseId) as
     | { license_id: string }
     | undefined;
-  if (!row) throw new Error('Issued licence not found.');
+  const centralRow = db.prepare('SELECT * FROM central_licenses WHERE license_id = ?').get(licenseId) as
+    | { license_id: string }
+    | undefined;
+  if (!row && !centralRow) throw new Error('Issued licence not found.');
 
   const now = nowNairobiISO();
   db.prepare("UPDATE issued_licenses SET status = 'REVOKED' WHERE license_id = ?").run(licenseId);
+  db.prepare("UPDATE central_licenses SET status = 'REVOKED', status_reason = ?, updated_at = ? WHERE license_id = ?").run(
+    cleanReason,
+    now,
+    licenseId
+  );
 
   const active = db.prepare('SELECT license_id FROM license_state WHERE id = 1').get() as
     | { license_id: string }
     | undefined;
   if (active && active.license_id === licenseId) {
-    db.prepare('UPDATE license_state SET is_suspended = 1, suspension_reason = ?, updated_at = ? WHERE id = 1').run(
-      reason.trim() || 'Revoked by App Owner',
-      now
-    );
+    db.prepare(
+      "UPDATE license_state SET is_suspended = 1, suspension_reason = ?, online_status = 'REVOKED', online_status_reason = ?, updated_at = ? WHERE id = 1"
+    ).run(cleanReason, cleanReason, now);
   }
 
-  logAudit(db, actor, 'OWNER_REVOKE_LICENSE', 'issued_licenses', licenseId, { reason });
+  logAudit(db, actor, 'OWNER_REVOKE_LICENSE', 'issued_licenses', licenseId, { reason: cleanReason });
   return { ok: true, licenseStatus: getLicenseStatus(db) };
+}
+
+export function setCentralLicenseSuspension(
+  db: DatabaseSync,
+  actor: { id: number | null; username: string },
+  licenseId: string,
+  input: { suspended: boolean; reason?: string }
+) {
+  const row = db.prepare('SELECT * FROM central_licenses WHERE license_id = ?').get(licenseId) as
+    | { license_id: string; status: string }
+    | undefined;
+  if (!row) throw new Error('Central licence record not found.');
+  if (row.status === 'REVOKED') throw new Error('Revoked licences cannot be reinstated; issue a new licence key.');
+
+  const now = nowNairobiISO();
+  const nextStatus = input.suspended ? 'SUSPENDED' : 'ACTIVE';
+  const cleanReason = input.suspended ? (input.reason || 'Suspended centrally by App Owner').trim() : '';
+
+  db.prepare('UPDATE central_licenses SET status = ?, status_reason = ?, updated_at = ? WHERE license_id = ?').run(
+    nextStatus,
+    cleanReason,
+    now,
+    licenseId
+  );
+
+  const active = db.prepare('SELECT license_id FROM license_state WHERE id = 1').get() as
+    | { license_id: string }
+    | undefined;
+  if (active && active.license_id === licenseId) {
+    db.prepare(
+      'UPDATE license_state SET is_suspended = ?, suspension_reason = ?, online_status = ?, online_status_reason = ?, updated_at = ? WHERE id = 1'
+    ).run(input.suspended ? 1 : 0, cleanReason, nextStatus, cleanReason, now);
+  }
+
+  logAudit(db, actor, input.suspended ? 'CENTRAL_SUSPEND_LICENSE' : 'CENTRAL_REINSTATE_LICENSE', 'central_licenses', licenseId, {
+    reason: cleanReason,
+  });
+  return { ok: true, status: nextStatus };
+}
+
+export function toggleCentralMachineStatus(
+  db: DatabaseSync,
+  actor: { id: number | null; username: string },
+  installationId: string,
+  status: 'ACTIVE' | 'DISABLED'
+) {
+  const row = db.prepare('SELECT * FROM central_machines WHERE installation_id = ?').get(installationId) as
+    | { installation_id: string }
+    | undefined;
+  if (!row) throw new Error('Registered machine seat not found.');
+  db.prepare('UPDATE central_machines SET status = ? WHERE installation_id = ?').run(status, installationId);
+  logAudit(db, actor, 'CENTRAL_MACHINE_STATUS', 'central_machines', installationId, { status });
+  return { ok: true, installationId, status };
+}
+
+export function listCentralFleet(db: DatabaseSync) {
+  const licenses = db
+    .prepare(`
+      SELECT
+        cl.*,
+        COALESCE((SELECT COUNT(*) FROM central_machines cm WHERE cm.license_id = cl.license_id AND cm.status = 'ACTIVE'), 0) AS active_machines,
+        COALESCE((SELECT version FROM central_org_snapshots cos WHERE cos.organization_id = cl.organization_id), 0) AS sync_version,
+        (SELECT updated_at FROM central_org_snapshots cos WHERE cos.organization_id = cl.organization_id) AS last_snapshot_at
+      FROM central_licenses cl
+      ORDER BY cl.updated_at DESC
+    `)
+    .all();
+
+  const machines = db
+    .prepare(`
+      SELECT cm.*, cl.organization_name, cl.plan
+      FROM central_machines cm
+      LEFT JOIN central_licenses cl ON cl.license_id = cm.license_id
+      ORDER BY cm.last_seen_at DESC
+    `)
+    .all();
+
+  return { licenses, machines };
 }
 
 export function setInstallationSuspension(

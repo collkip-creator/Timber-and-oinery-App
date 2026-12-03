@@ -1,17 +1,32 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Copy, Database, Download, ImagePlus, KeyRound, RotateCcw, Shield, Trash2, Upload } from 'lucide-react';
+import {
+  Check,
+  Cloud,
+  Copy,
+  Database,
+  Download,
+  ImagePlus,
+  KeyRound,
+  RefreshCw,
+  RotateCcw,
+  Shield,
+  Trash2,
+  Upload,
+} from 'lucide-react';
 import { apiFetch, getAuthToken, isSafeImageDataUrl, resolveApiUrl } from '../lib/api.ts';
 import { OwnerLicenseConsoleModal } from '../components/OwnerLicenseConsoleModal.tsx';
-import type { LicenseStatusSummary } from '../types/erp.ts';
+import type { LicenseStatusSummary, SyncStatusSummary } from '../types/erp.ts';
 
 export function AdminAndSettingsView({
   mode,
   onBrandingUpdated,
   onLicenseUpdated,
+  onSyncUpdated,
 }: {
   mode: 'users' | 'settings';
   onBrandingUpdated?: (branding: { businessName: string; businessLogo: string }) => void;
   onLicenseUpdated?: (status: LicenseStatusSummary) => void;
+  onSyncUpdated?: (syncStatus: SyncStatusSummary) => void;
 }) {
   const [users, setUsers] = useState<Array<Record<string, unknown>>>([]);
   const [roles, setRoles] = useState<Array<{ id: number; name: string; description: string }>>([]);
@@ -19,6 +34,10 @@ export function AdminAndSettingsView({
   const [settings, setSettings] = useState<Record<string, string>>({});
   const [backups, setBackups] = useState<Array<{ filename: string; sizeBytes: number; modifiedAt: string }>>([]);
   const [licenseStatus, setLicenseStatus] = useState<LicenseStatusSummary | null>(null);
+  const [syncStatus, setSyncStatus] = useState<SyncStatusSummary | null>(null);
+  const [centralUrlInput, setCentralUrlInput] = useState('');
+  const [machineNameInput, setMachineNameInput] = useState('');
+  const [syncBusy, setSyncBusy] = useState(false);
   const [licenseKeyInput, setLicenseKeyInput] = useState('');
   const [ownerModalOpen, setOwnerModalOpen] = useState(false);
   const [copiedInstId, setCopiedInstId] = useState(false);
@@ -46,10 +65,13 @@ export function AdminAndSettingsView({
 
   const loadSettings = async () => {
     try {
-      const [sett, bkpList, lic] = await Promise.all([
+      const [sett, bkpList, lic, syncRes] = await Promise.all([
         apiFetch<Record<string, string>>('/api/settings'),
         apiFetch<Array<{ filename: string; sizeBytes: number; modifiedAt: string }>>('/api/backups').catch(() => []),
         apiFetch<LicenseStatusSummary>('/api/license/status').catch(() => null),
+        apiFetch<{ syncStatus: SyncStatusSummary; licenseStatus: LicenseStatusSummary }>('/api/sync/status').catch(
+          () => null
+        ),
       ]);
       setSettings(sett);
       setBackups(bkpList);
@@ -57,12 +79,77 @@ export function AdminAndSettingsView({
         setLicenseStatus(lic);
         onLicenseUpdated?.(lic);
       }
+      if (syncRes?.syncStatus) {
+        setSyncStatus(syncRes.syncStatus);
+        setCentralUrlInput(syncRes.syncStatus.centralServerUrl || '');
+        setMachineNameInput(syncRes.syncStatus.machineName || '');
+        onSyncUpdated?.(syncRes.syncStatus);
+      }
       onBrandingUpdated?.({
         businessName: sett.business_name || 'Highland Timber & Joinery Ltd',
         businessLogo: sett.business_logo || '',
       });
     } catch (err) {
       setError((err as Error).message);
+    }
+  };
+
+  const handleSaveSyncConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setSuccess('');
+    try {
+      const res = await apiFetch<{ syncStatus: SyncStatusSummary; licenseStatus: LicenseStatusSummary }>(
+        '/api/sync/config',
+        {
+          method: 'PUT',
+          body: JSON.stringify({
+            centralServerUrl: centralUrlInput,
+            machineName: machineNameInput,
+          }),
+        }
+      );
+      setSyncStatus(res.syncStatus);
+      setLicenseStatus(res.licenseStatus);
+      onSyncUpdated?.(res.syncStatus);
+      onLicenseUpdated?.(res.licenseStatus);
+      setSuccess('Central licensing & sync server configuration saved.');
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const handleSyncNow = async () => {
+    setError('');
+    setSuccess('');
+    setSyncBusy(true);
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        offline: boolean;
+        message: string;
+        syncStatus: SyncStatusSummary;
+        licenseStatus: LicenseStatusSummary;
+      }>('/api/sync/now', {
+        method: 'POST',
+        body: JSON.stringify({
+          centralServerUrl: centralUrlInput.trim() || undefined,
+        }),
+      });
+      setSyncStatus(res.syncStatus);
+      setLicenseStatus(res.licenseStatus);
+      onSyncUpdated?.(res.syncStatus);
+      onLicenseUpdated?.(res.licenseStatus);
+      if (res.offline) {
+        setError(res.message);
+      } else {
+        setSuccess(res.message);
+        await loadSettings();
+      }
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setSyncBusy(false);
     }
   };
 
@@ -78,7 +165,7 @@ export function AdminAndSettingsView({
       setLicenseStatus(updated);
       setLicenseKeyInput('');
       onLicenseUpdated?.(updated);
-      setSuccess(`Licence ${updated.licenseId} activated (${updated.plan}, max ${updated.maxUsers} users).`);
+      setSuccess(`Licence ${updated.licenseId} activated (${updated.plan}, ${updated.maxUsers} users / ${updated.maxMachines} machines).`);
     } catch (err) {
       setError((err as Error).message);
     }
@@ -586,6 +673,95 @@ export function AdminAndSettingsView({
         </div>
       </div>
 
+      {/* Central Licensing & Multi-Machine Cloud Sync */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+          <div>
+            <h3 className="font-display text-base font-semibold text-slate-900 flex items-center gap-2">
+              <Cloud className="w-4 h-4 text-emerald-700" />
+              <span>Central Licensing &amp; Multi-Machine Organisation Sync</span>
+            </h3>
+            <p className="text-xs text-slate-500">
+              Verify licence validity online, share one organisation licence across multiple PCs, and automatically sync
+              users and operations when back online.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={syncBusy}
+            onClick={() => void handleSyncNow()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-xs font-medium rounded-lg cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${syncBusy ? 'animate-spin' : ''}`} />
+            <span>{syncBusy ? 'Syncing...' : 'Verify Licence & Sync Now'}</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          <form onSubmit={handleSaveSyncConfig} className="lg:col-span-6 space-y-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Central Licensing &amp; Sync Hub URL</label>
+              <input
+                type="url"
+                value={centralUrlInput}
+                onChange={(e) => setCentralUrlInput(e.target.value)}
+                placeholder="https://your-central-server.run.app"
+                className="w-full px-3 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">This Machine Name</label>
+                <input
+                  value={machineNameInput}
+                  onChange={(e) => setMachineNameInput(e.target.value)}
+                  placeholder="e.g. Yard Office PC 1"
+                  className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
+                />
+              </div>
+              <button
+                type="submit"
+                className="px-4 py-2 border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs font-medium rounded-lg cursor-pointer whitespace-nowrap shrink-0"
+              >
+                Save Sync Configuration
+              </button>
+            </div>
+          </form>
+
+          {syncStatus && (
+            <div className="lg:col-span-6 grid grid-cols-2 sm:grid-cols-3 gap-4 text-xs bg-slate-50 border border-slate-200 rounded-lg p-4">
+              <div>
+                <div className="text-slate-500">Sync Status</div>
+                <div className="font-mono font-semibold text-slate-900 mt-0.5">{syncStatus.lastSyncStatus}</div>
+              </div>
+              <div>
+                <div className="text-slate-500">Organisation Rev</div>
+                <div className="font-mono tabular-nums font-semibold text-slate-900 mt-0.5">
+                  v{syncStatus.lastSyncedVersion}
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-500">Offline Queue</div>
+                <div className="font-mono tabular-nums font-semibold text-slate-900 mt-0.5">
+                  {syncStatus.pendingChanges} pending
+                </div>
+              </div>
+              <div className="col-span-2 sm:col-span-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+                <span>
+                  Organisation ID: <code className="font-mono text-slate-800">{syncStatus.organizationId || '—'}</code>
+                </span>
+                <span>Last synced: {syncStatus.lastSyncAt ? syncStatus.lastSyncAt.slice(0, 19) : 'Never'}</span>
+              </div>
+              {syncStatus.lastSyncError && (
+                <div className="col-span-2 sm:col-span-3 text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-2.5 py-1.5">
+                  {syncStatus.lastSyncError}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
       {/* Software Licensing & App Owner Control */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
@@ -595,7 +771,7 @@ export function AdminAndSettingsView({
               <span>Software Licensing &amp; App Owner Control</span>
             </h3>
             <p className="text-xs text-slate-500">
-              Offline cryptographic licence verification controlled exclusively by the App Owner.
+              Cryptographic licence verification cached locally for offline operation and validated with the Central Hub online.
             </p>
           </div>
           {licenseStatus?.ownerControl?.canIssueLicenses !== false && (
@@ -626,7 +802,7 @@ export function AdminAndSettingsView({
               <div>
                 <div className="text-slate-500">Plan &amp; Seats</div>
                 <div className="font-mono tabular-nums font-semibold text-slate-900 text-sm mt-0.5">
-                  {licenseStatus.plan} · {licenseStatus.activeUsers}/{licenseStatus.maxUsers} users
+                  {licenseStatus.plan} · {licenseStatus.activeUsers}/{licenseStatus.maxUsers}u · {licenseStatus.maxMachines} PCs
                 </div>
               </div>
               <div>
@@ -642,7 +818,7 @@ export function AdminAndSettingsView({
                 </div>
               </div>
               <div className="col-span-2 sm:col-span-3">
-                <div className="text-slate-500 mb-1">Installation ID (share with App Owner for key issuance)</div>
+                <div className="text-slate-500 mb-1">Installation ID (this computer)</div>
                 <div className="flex items-center gap-2">
                   <code className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded font-mono text-xs text-slate-900">
                     {licenseStatus.installationId}
@@ -666,7 +842,7 @@ export function AdminAndSettingsView({
 
             <form onSubmit={handleActivateLicense} className="lg:col-span-6 space-y-2.5">
               <label className="block text-xs font-medium text-slate-700">
-                Activate or Renew Signed Licence Key (issued by App Owner)
+                Activate or Renew Signed Organisation Licence Key
               </label>
               <textarea
                 rows={3}

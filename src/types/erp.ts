@@ -260,8 +260,10 @@ export interface LicenseStatusSummary {
   reason: string;
   plan: LicensePlan;
   licenseId: string;
+  organizationId: string;
   licenseeName: string;
   maxUsers: number;
+  maxMachines: number;
   activeUsers: number;
   issuedAt: string | null;
   expiresAt: string | null;
@@ -270,6 +272,9 @@ export interface LicenseStatusSummary {
   trialDays: number;
   isSuspended: boolean;
   suspensionReason: string;
+  lastOnlineCheckAt: string | null;
+  onlineStatus: string;
+  onlineStatusReason: string;
   activatedAt: string | null;
   hasSignedKey: boolean;
   ownerControl?: OwnerControlStatus;
@@ -279,14 +284,58 @@ export interface IssuedLicenseRecord {
   id: number;
   license_id: string;
   installation_id: string;
+  organization_id: string;
   licensee_name: string;
   plan: LicensePlan;
   max_users: number;
+  max_machines: number;
   issued_at: string;
   expires_at: string | null;
   license_key: string;
   status: 'ACTIVE' | 'REVOKED';
   notes: string;
+  created_at: string;
+}
+
+export interface SyncStatusSummary {
+  centralServerUrl: string;
+  organizationId: string;
+  machineName: string;
+  lastSyncedVersion: number;
+  pendingChanges: number;
+  lastSyncAt: string | null;
+  lastSyncStatus: string;
+  lastSyncError: string;
+  isConfigured: boolean;
+}
+
+export interface CentralLicenseRecord {
+  license_id: string;
+  organization_id: string;
+  organization_name: string;
+  plan: LicensePlan;
+  max_users: number;
+  max_machines: number;
+  active_machines: number;
+  sync_version: number;
+  last_snapshot_at: string | null;
+  issued_at: string;
+  expires_at: string | null;
+  status: 'ACTIVE' | 'SUSPENDED' | 'REVOKED';
+  status_reason: string;
+  updated_at: string;
+}
+
+export interface CentralMachineRecord {
+  installation_id: string;
+  license_id: string;
+  organization_id: string;
+  organization_name: string | null;
+  plan: LicensePlan | null;
+  machine_name: string;
+  status: 'ACTIVE' | 'DISABLED';
+  last_seen_at: string;
+  last_synced_version: number;
   created_at: string;
 }
 

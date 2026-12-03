@@ -1,14 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import express from 'express';
 import { openDatabase } from '../server/db/database.ts';
-import { bootstrapFirstAdmin, getAuthStatus } from '../server/services/authService.ts';
+import { bootstrapFirstAdmin, getAuthStatus, hashPassword, loginUser } from '../server/services/authService.ts';
 import * as timber from '../server/services/timberService.ts';
 import * as mfg from '../server/services/manufacturingService.ts';
 import * as reports from '../server/services/reportsService.ts';
 import * as licensing from '../server/services/licenseService.ts';
+import * as sync from '../server/services/syncService.ts';
 
 function setupIsolatedDb() {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'timber-erp-test-'));
@@ -481,3 +484,250 @@ test('Test 11: Fresh Windows Installation Starts at Registration & Saves Busines
   db.close();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
+
+test('Test 12: Central Licensing, Multi-Machine User & Data Sync, Offline Merge & Central Revocation', async () => {
+  process.env.ALLOW_LOCAL_SYNC_TEST = 'true';
+
+  const centralDir = fs.mkdtempSync(path.join(os.tmpdir(), 'timber-erp-central-'));
+  const dirA = fs.mkdtempSync(path.join(os.tmpdir(), 'timber-erp-pc-a-'));
+  const dirB = fs.mkdtempSync(path.join(os.tmpdir(), 'timber-erp-pc-b-'));
+  const dirC = fs.mkdtempSync(path.join(os.tmpdir(), 'timber-erp-pc-c-'));
+
+  const centralDb = openDatabase(path.join(centralDir, 'central.db'));
+  const dbA = openDatabase(path.join(dirA, 'pc_a.db'));
+  const dbB = openDatabase(path.join(dirB, 'pc_b.db'));
+  const dbC = openDatabase(path.join(dirC, 'pc_c.db'));
+
+  // Spin up an isolated Central Hub HTTP server backed by centralDb
+  const hubApp = express();
+  hubApp.use(express.json({ limit: '10mb' }));
+  hubApp.post('/api/central/licenses/verify', (req, res) => {
+    try {
+      res.json(sync.handleCentralVerifyLicense(centralDb, req.body || {}));
+    } catch (err) {
+      res.status(403).json({ error: (err as Error).message });
+    }
+  });
+  hubApp.get('/api/central/sync/pull', (req, res) => {
+    const result = sync.handleCentralPullSync(centralDb, {
+      licenseKey: String(req.headers['x-license-key'] || ''),
+      installationId: String(req.headers['x-installation-id'] || ''),
+      machineName: String(req.headers['x-machine-name'] || ''),
+    });
+    if (!result.valid) {
+      res.status(403).json(result);
+      return;
+    }
+    res.json(result);
+  });
+  hubApp.post('/api/central/sync/push', (req, res) => {
+    const result = sync.handleCentralPushSync(
+      centralDb,
+      {
+        licenseKey: String(req.headers['x-license-key'] || ''),
+        installationId: String(req.headers['x-installation-id'] || ''),
+        machineName: String(req.headers['x-machine-name'] || ''),
+      },
+      req.body || {}
+    );
+    if (!result.valid) {
+      res.status(403).json(result);
+      return;
+    }
+    res.json(result);
+  });
+
+  const hubServer = http.createServer(hubApp);
+  await new Promise<void>((resolve) => hubServer.listen(0, '127.0.0.1', () => resolve()));
+  const address = hubServer.address();
+  assert.ok(address && typeof address !== 'string');
+  const centralUrl = `http://127.0.0.1:${address.port}`;
+
+  try {
+    // 1. App Owner issues a 2-machine Organisation Licence on the Central Hub
+    const hubActor = { id: null, username: 'hub-owner' };
+    const claim = licensing.claimOwnerAuthority(centralDb, hubActor, {
+      ownerEmail: 'owner@centralhub.co.ke',
+      passcode: 'CentralOwnerSecret99!',
+    });
+    const ownerSession = licensing.getOwnerSession(claim.ownerToken)!;
+    const issued = licensing.issueOwnerLicense(centralDb, ownerSession, hubActor, {
+      installationId: '*',
+      multiMachine: true,
+      licenseeName: 'Rift Timber Syndicate',
+      plan: 'ENTERPRISE',
+      maxUsers: 20,
+      maxMachines: 2,
+      expiresAt: '2099-12-31',
+      applyImmediately: false,
+    });
+    const orgLicenseKey = issued.licenseKey;
+    const orgLicenseId = String((issued.license as Record<string, unknown>).license_id);
+
+    // 2. Machine A registers business, adds staff account, purchases stock, makes 1 sale, and syncs to hub
+    const regA = bootstrapFirstAdmin(dbA, {
+      businessName: 'Rift Timber Syndicate',
+      businessLocation: 'Nakuru Town',
+      businessPhone: '+254 722 100 200',
+      username: 'director_a',
+      fullName: 'Director Alpha',
+      password: 'AlphaPassword123',
+    });
+    const actorA = { id: regA.user.id, username: regA.user.username, permissions: regA.user.permissions };
+
+    const clerkRole = dbA.prepare("SELECT id FROM roles WHERE name = 'Sales Clerk'").get() as { id: number };
+    dbA
+      .prepare(
+        "INSERT INTO users (username, full_name, email, role_id, password_hash, is_active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, '2026-12-03 10:00:00 +03:00', '2026-12-03 10:00:00 +03:00')"
+      )
+      .run('clerk_a', 'Sales Clerk A', 'clerk@rifttimber.co.ke', clerkRole.id, hashPassword('ClerkPass123!'));
+
+    const cyp = dbA.prepare("SELECT id FROM timber_species WHERE name = 'Cypress'").get() as { id: number };
+    const d2x2 = dbA.prepare("SELECT id FROM timber_dimensions WHERE label = '2 × 2'").get() as { id: number };
+    const sup = timber.upsertSupplier(dbA, actorA, { name: 'Molo Mills', phone: '+254700000101' }) as { id: number };
+    timber.createPurchase(dbA, actorA, {
+      supplierId: sup.id,
+      invoiceNo: 'INV-SYNC-01',
+      confirmImmediately: true,
+      paidKes: 19200,
+      lines: [{ speciesId: cyp.id, dimensionId: d2x2.id, lengthFt: 12, pieces: 20, unitCostPerFt: 80 }],
+    });
+    timber.createTimberSale(dbA, actorA, {
+      paymentMethod: 'Cash',
+      lines: [
+        {
+          sourceType: 'RAW_LOT',
+          speciesId: cyp.id,
+          dimensionId: d2x2.id,
+          stockLengthFt: 12,
+          lengthSoldFt: 12,
+          pieces: 2,
+          sellingPricePerFt: 120,
+        },
+      ],
+    });
+
+    // Pin verification key from central hub, activate org licence, and push v1
+    await sync.verifyWithCentralServer(dbA, centralUrl).catch(() => null);
+    licensing.pinCentralPublicKeyIfUnset(dbA, claim.publicKeyPem);
+    licensing.activateLicenseKey(dbA, actorA, orgLicenseKey);
+    sync.configureSyncSettings(dbA, actorA, { centralServerUrl: centralUrl, machineName: 'Yard PC A' });
+    sync.markLocalDataDirty(dbA);
+    const pushResA = await sync.syncNowWithCentral(dbA, centralUrl);
+    assert.equal(pushResA.ok, true);
+    assert.equal(pushResA.action, 'PUSHED');
+    assert.equal(pushResA.version, 1);
+
+    // 3. Fresh Machine B joins using the same organisation licence key -> pulls users & yard data
+    const joinB = await sync.joinOrganizationWithLicense(dbB, {
+      centralServerUrl: centralUrl,
+      licenseKey: orgLicenseKey,
+      machineName: 'Counter PC B',
+    });
+    assert.equal(joinB.joined, true);
+    assert.equal(joinB.hasSnapshot, true);
+    assert.equal(joinB.version, 1);
+    assert.equal(joinB.bootstrapped, true);
+    assert.equal(joinB.branding.businessName, 'Rift Timber Syndicate');
+
+    // Machine B users synced with Machine A passwords and can log in offline!
+    const loginClerkOnB = loginUser(dbB, { username: 'clerk_a', password: 'ClerkPass123!' });
+    assert.equal(loginClerkOnB.user.username, 'clerk_a');
+    assert.equal(loginClerkOnB.user.roleName, 'Sales Clerk');
+
+    const invB = timber.getRawInventorySummary(dbB, { speciesId: cyp.id, dimensionId: d2x2.id });
+    assert.equal(invB.categories[0].totalPieces, 18); // 20 - 2 sold on A
+
+    // 4. Offline concurrent edits on BOTH Machine A and Machine B -> merge cleanly when back online
+    // Machine A sells 1 pc offline and syncs to Central Hub (v2)
+    timber.createTimberSale(dbA, actorA, {
+      paymentMethod: 'M-Pesa',
+      lines: [
+        {
+          sourceType: 'RAW_LOT',
+          speciesId: cyp.id,
+          dimensionId: d2x2.id,
+          stockLengthFt: 12,
+          lengthSoldFt: 12,
+          pieces: 1,
+          sellingPricePerFt: 120,
+        },
+      ],
+    });
+    sync.markLocalDataDirty(dbA);
+    const pushResA2 = await sync.syncNowWithCentral(dbA, centralUrl);
+    assert.equal(pushResA2.version, 2);
+
+    // Meanwhile Machine B was offline and sold 2 pcs -> then comes online and syncs!
+    const actorB = {
+      id: loginClerkOnB.user.id,
+      username: loginClerkOnB.user.username,
+      permissions: loginClerkOnB.user.permissions,
+    };
+    timber.createTimberSale(dbB, actorB, {
+      paymentMethod: 'Cash',
+      lines: [
+        {
+          sourceType: 'RAW_LOT',
+          speciesId: cyp.id,
+          dimensionId: d2x2.id,
+          stockLengthFt: 12,
+          lengthSoldFt: 12,
+          pieces: 2,
+          sellingPricePerFt: 120,
+        },
+      ],
+    });
+    sync.markLocalDataDirty(dbB);
+    const mergeB = await sync.syncNowWithCentral(dbB, centralUrl);
+    assert.equal(mergeB.ok, true);
+    assert.equal(mergeB.action, 'MERGED_AND_PUSHED');
+    assert.equal(mergeB.version, 3);
+
+    // Pull merged v3 back to Machine A -> both machines see all 3 sales!
+    const pullA3 = await sync.syncNowWithCentral(dbA, centralUrl);
+    assert.equal(pullA3.ok, true);
+    assert.equal(pullA3.action, 'PULLED');
+    assert.equal(pullA3.version, 3);
+
+    const salesCountA = (dbA.prepare('SELECT COUNT(*) AS cnt FROM timber_sales').get() as { cnt: number }).cnt;
+    const salesCountB = (dbB.prepare('SELECT COUNT(*) AS cnt FROM timber_sales').get() as { cnt: number }).cnt;
+    assert.equal(salesCountA, 3);
+    assert.equal(salesCountB, 3);
+
+    // 5. Machine C exceeds maxMachines (2) -> blocked by Central Server
+    await assert.rejects(
+      () =>
+        sync.joinOrganizationWithLicense(dbC, {
+          centralServerUrl: centralUrl,
+          licenseKey: orgLicenseKey,
+          machineName: 'Extra PC C',
+        }),
+      /machine limit/i
+    );
+
+    // 6. Central Revocation locks Machine B on next online check (even if subsequently offline)
+    licensing.revokeOwnerLicense(centralDb, hubActor, orgLicenseId, 'Subscription expired centrally');
+    const verifyRevokedB = await sync.verifyWithCentralServer(dbB, centralUrl);
+    assert.equal(verifyRevokedB.reachable, true);
+    assert.equal(verifyRevokedB.verifyResult?.status, 'REVOKED');
+    assert.equal(verifyRevokedB.licenseStatus.status, 'REVOKED');
+    assert.equal(verifyRevokedB.licenseStatus.isOperational, false);
+
+    // Offline cache remains locked afterwards
+    assert.equal(licensing.getLicenseStatus(dbB).isOperational, false);
+    assert.equal(licensing.getLicenseStatus(dbB).status, 'REVOKED');
+  } finally {
+    delete process.env.ALLOW_LOCAL_SYNC_TEST;
+    await new Promise<void>((resolve) => hubServer.close(() => resolve()));
+    centralDb.close();
+    dbA.close();
+    dbB.close();
+    dbC.close();
+    fs.rmSync(centralDir, { recursive: true, force: true });
+    fs.rmSync(dirA, { recursive: true, force: true });
+    fs.rmSync(dirB, { recursive: true, force: true });
+    fs.rmSync(dirC, { recursive: true, force: true });
+  }
+});
+

@@ -589,13 +589,19 @@ export function initSchema(db: DatabaseSync): void {
       trial_days INTEGER NOT NULL DEFAULT 14 CHECK (trial_days >= 0),
       license_key TEXT NOT NULL DEFAULT '',
       license_id TEXT NOT NULL DEFAULT '',
+      organization_id TEXT NOT NULL DEFAULT '',
+      organization_name TEXT NOT NULL DEFAULT '',
       licensee_name TEXT NOT NULL DEFAULT '',
       plan TEXT NOT NULL DEFAULT 'TRIAL',
       max_users INTEGER NOT NULL DEFAULT 5 CHECK (max_users > 0),
+      max_machines INTEGER NOT NULL DEFAULT 1 CHECK (max_machines > 0),
       issued_at TEXT,
       expires_at TEXT,
       is_suspended INTEGER NOT NULL DEFAULT 0 CHECK (is_suspended IN (0, 1)),
       suspension_reason TEXT NOT NULL DEFAULT '',
+      last_online_check_at TEXT,
+      online_status TEXT NOT NULL DEFAULT '',
+      online_status_reason TEXT NOT NULL DEFAULT '',
       activated_by INTEGER REFERENCES users(id),
       activated_at TEXT,
       updated_at TEXT NOT NULL
@@ -605,15 +611,65 @@ export function initSchema(db: DatabaseSync): void {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       license_id TEXT NOT NULL UNIQUE,
       installation_id TEXT NOT NULL,
+      organization_id TEXT NOT NULL DEFAULT '',
       licensee_name TEXT NOT NULL,
       plan TEXT NOT NULL,
       max_users INTEGER NOT NULL CHECK (max_users > 0),
+      max_machines INTEGER NOT NULL DEFAULT 1 CHECK (max_machines > 0),
       issued_at TEXT NOT NULL,
       expires_at TEXT,
       license_key TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'REVOKED')),
       notes TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS central_licenses (
+      license_id TEXT PRIMARY KEY,
+      organization_id TEXT NOT NULL,
+      organization_name TEXT NOT NULL,
+      plan TEXT NOT NULL,
+      max_users INTEGER NOT NULL DEFAULT 5 CHECK (max_users > 0),
+      max_machines INTEGER NOT NULL DEFAULT 5 CHECK (max_machines > 0),
+      issued_at TEXT NOT NULL,
+      expires_at TEXT,
+      license_key TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'SUSPENDED', 'REVOKED')),
+      status_reason TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS central_machines (
+      installation_id TEXT PRIMARY KEY,
+      license_id TEXT NOT NULL REFERENCES central_licenses(license_id) ON DELETE CASCADE,
+      organization_id TEXT NOT NULL,
+      machine_name TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'DISABLED')),
+      last_seen_at TEXT NOT NULL,
+      last_synced_version INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS central_org_snapshots (
+      organization_id TEXT PRIMARY KEY,
+      version INTEGER NOT NULL DEFAULT 0,
+      snapshot_json TEXT NOT NULL,
+      snapshot_hash TEXT NOT NULL,
+      updated_by_installation_id TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS sync_state (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      central_server_url TEXT NOT NULL DEFAULT '',
+      organization_id TEXT NOT NULL DEFAULT '',
+      machine_name TEXT NOT NULL DEFAULT '',
+      last_synced_version INTEGER NOT NULL DEFAULT 0,
+      pending_changes INTEGER NOT NULL DEFAULT 0,
+      last_sync_at TEXT,
+      last_sync_status TEXT NOT NULL DEFAULT 'IDLE',
+      last_sync_error TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL
     );
 
     CREATE INDEX IF NOT EXISTS idx_lots_species_dim_status ON raw_timber_stock_lots(species_id, dimension_id, status, received_date);
@@ -626,7 +682,25 @@ export function initSchema(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at);
     CREATE INDEX IF NOT EXISTS idx_conversions_created ON timber_conversions(created_at);
     CREATE INDEX IF NOT EXISTS idx_issued_licenses_created ON issued_licenses(created_at);
+    CREATE INDEX IF NOT EXISTS idx_central_machines_org ON central_machines(organization_id, status);
   `);
+
+  // Safe migrations for pre-existing local SQLite databases
+  const ensureColumn = (table: string, column: string, definition: string) => {
+    const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === column)) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    }
+  };
+
+  ensureColumn('license_state', 'organization_id', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn('license_state', 'organization_name', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn('license_state', 'max_machines', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn('license_state', 'last_online_check_at', 'TEXT');
+  ensureColumn('license_state', 'online_status', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn('license_state', 'online_status_reason', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn('issued_licenses', 'organization_id', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn('issued_licenses', 'max_machines', 'INTEGER NOT NULL DEFAULT 1');
 }
 
 const ALL_PERMISSIONS: Array<[string, string]> = [

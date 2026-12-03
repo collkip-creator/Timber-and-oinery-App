@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { getDb } from './server/db/database.ts';
 import { createApiRouter } from './server/routes/api.ts';
 import { startScheduledBackupLoop } from './server/services/backupService.ts';
+import { startBackgroundSyncLoop } from './server/services/syncService.ts';
 
 const ALLOWED_DESKTOP_ORIGINS = new Set([
   'http://tauri.localhost',
@@ -35,6 +36,7 @@ async function startServer() {
   // Initialize SQLite schema & roles immediately on boot
   getDb();
   startScheduledBackupLoop();
+  startBackgroundSyncLoop();
 
   const app = express();
   app.set('trust proxy', 1);
@@ -64,7 +66,7 @@ async function startServer() {
     next();
   });
 
-  app.use(express.json({ limit: '5mb' }));
+  app.use(express.json({ limit: '25mb' }));
   app.use('/api', createApiRouter());
 
   const isProd = process.env.NODE_ENV === 'production';

@@ -30,7 +30,7 @@ import {
   syncTauriBackendDiagnostics,
   type TauriBackendDiagnostics,
 } from './lib/api.ts';
-import type { AuthUser, LicenseStatusSummary, NavSectionId } from './types/erp.ts';
+import type { AuthUser, LicenseStatusSummary, NavSectionId, SyncStatusSummary } from './types/erp.ts';
 import { DashboardView } from './views/DashboardView.tsx';
 import { TimberCatalogueView } from './views/TimberCatalogueView.tsx';
 import { PartiesView } from './views/PartiesView.tsx';
@@ -82,8 +82,10 @@ export default function App() {
     businessName: 'Timber & Joinery ERP',
     businessLogo: '',
   });
+  const [defaultCentralUrl, setDefaultCentralUrl] = useState('');
   const [user, setUser] = useState<AuthUser | null>(null);
   const [licenseStatus, setLicenseStatus] = useState<LicenseStatusSummary | null>(null);
+  const [syncStatus, setSyncStatus] = useState<SyncStatusSummary | null>(null);
   const [activeTab, setActiveTab] = useState<NavSectionId>('dashboard');
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
@@ -96,10 +98,14 @@ export default function App() {
         const res = await apiFetch<{
           bootstrapped: boolean;
           branding?: { businessName: string; businessLogo: string };
+          defaultCentralServerUrl?: string;
         }>('/api/auth/status');
         setBootstrapped(res.bootstrapped);
         if (res.branding) {
           setBranding(res.branding);
+        }
+        if (res.defaultCentralServerUrl) {
+          setDefaultCentralUrl(res.defaultCentralServerUrl);
         }
         setBootChecked(true);
         return;
@@ -134,21 +140,31 @@ export default function App() {
   useEffect(() => {
     if (!user) return;
     setBootstrapped(true);
-    apiFetch<Record<string, string>>('/api/settings')
-      .then((sett) => {
-        setBranding({
-          businessName: sett.business_name || 'Timber & Joinery ERP',
-          businessLogo: sett.business_logo || '',
+    const refreshMeta = () => {
+      apiFetch<Record<string, string>>('/api/settings')
+        .then((sett) => {
+          setBranding({
+            businessName: sett.business_name || 'Timber & Joinery ERP',
+            businessLogo: sett.business_logo || '',
+          });
+        })
+        .catch(() => {
+          // Keep existing branding if settings fetch fails
         });
-      })
-      .catch(() => {
-        // Keep existing branding if settings fetch fails
-      });
-    apiFetch<LicenseStatusSummary>('/api/license/status')
-      .then((lic) => setLicenseStatus(lic))
-      .catch(() => {
-        // Ignore if unreachable
-      });
+      apiFetch<{ syncStatus: SyncStatusSummary; licenseStatus: LicenseStatusSummary }>('/api/sync/status')
+        .then((res) => {
+          setSyncStatus(res.syncStatus);
+          setLicenseStatus(res.licenseStatus);
+        })
+        .catch(() => {
+          apiFetch<LicenseStatusSummary>('/api/license/status')
+            .then((lic) => setLicenseStatus(lic))
+            .catch(() => {});
+        });
+    };
+    refreshMeta();
+    const timer = setInterval(refreshMeta, 30 * 1000);
+    return () => clearInterval(timer);
   }, [user]);
 
   if (!bootChecked) {
@@ -201,7 +217,18 @@ export default function App() {
   }
 
   if (!user) {
-    return <AuthGate bootstrapped={bootstrapped} branding={branding} onAuthenticated={(u) => setUser(u)} />;
+    return (
+      <AuthGate
+        bootstrapped={bootstrapped}
+        branding={branding}
+        defaultCentralServerUrl={defaultCentralUrl}
+        onOrganizationJoined={(info) => {
+          setBranding(info.branding);
+          setBootstrapped(info.bootstrapped);
+        }}
+        onAuthenticated={(u) => setUser(u)}
+      />
+    );
   }
 
   const hasPerm = (perm?: string) => !perm || user.permissions.includes(perm);
@@ -341,6 +368,26 @@ export default function App() {
               </span>
             </div>
             <span className="hidden xl:inline font-mono text-slate-500">KES · Africa/Nairobi · SQLite Local</span>
+            {syncStatus?.isConfigured && (
+              <button
+                type="button"
+                onClick={() => hasPerm('settings.manage') && setActiveTab('settings')}
+                className={`hidden md:inline font-mono text-xs whitespace-nowrap ${
+                  hasPerm('settings.manage') ? 'cursor-pointer hover:underline' : 'cursor-default'
+                } ${
+                  syncStatus.lastSyncStatus === 'OFFLINE' || syncStatus.pendingChanges > 0
+                    ? 'text-amber-700'
+                    : 'text-slate-600'
+                }`}
+                title={syncStatus.centralServerUrl}
+              >
+                {syncStatus.lastSyncStatus === 'OFFLINE'
+                  ? `Offline (${syncStatus.pendingChanges} queued)`
+                  : syncStatus.pendingChanges > 0
+                    ? `Sync queued (${syncStatus.pendingChanges})`
+                    : `Synced v${syncStatus.lastSyncedVersion}`}
+              </button>
+            )}
             {licenseStatus && (
               <button
                 type="button"
@@ -440,6 +487,7 @@ export default function App() {
               mode="settings"
               onBrandingUpdated={setBranding}
               onLicenseUpdated={setLicenseStatus}
+              onSyncUpdated={setSyncStatus}
             />
           )}
         </main>
