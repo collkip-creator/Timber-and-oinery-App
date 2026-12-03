@@ -1,12 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::fs;
-use std::net::TcpStream;
+use std::fs::{self, File};
 use std::path::PathBuf;
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
-use std::thread;
-use std::time::Duration;
 use tauri::{Manager, RunEvent};
 
 #[cfg(target_os = "windows")]
@@ -50,7 +47,21 @@ fn resolve_data_dir(app: &tauri::AppHandle) -> PathBuf {
     fallback
 }
 
-fn resolve_node_executable() -> PathBuf {
+fn resolve_node_executable(app: &tauri::AppHandle) -> PathBuf {
+    if let Ok(res_dir) = app.path().resource_dir() {
+        let bundled = res_dir.join("node.exe");
+        if bundled.exists() {
+            return bundled;
+        }
+        let bundled_runtime = res_dir.join("runtime").join("node.exe");
+        if bundled_runtime.exists() {
+            return bundled_runtime;
+        }
+        let bundled_bin = res_dir.join("node");
+        if bundled_bin.exists() {
+            return bundled_bin;
+        }
+    }
     #[cfg(target_os = "windows")]
     {
         if let Ok(program_files) = std::env::var("ProgramFiles") {
@@ -72,16 +83,6 @@ fn resolve_node_executable() -> PathBuf {
     PathBuf::from("node")
 }
 
-fn wait_for_backend(port: u16) {
-    let addr = format!("127.0.0.1:{}", port);
-    for _ in 0..64 {
-        if TcpStream::connect(&addr).is_ok() {
-            return;
-        }
-        thread::sleep(Duration::from_millis(125));
-    }
-}
-
 fn main() {
     let app = tauri::Builder::default()
         .manage(BackendProcess(Mutex::new(None)))
@@ -93,9 +94,10 @@ fn main() {
                     let data_dir = resolve_data_dir(handle);
                     let db_path = data_dir.join("timber_erp.db");
                     let backup_dir = data_dir.join("backups");
+                    let log_path = data_dir.join("backend.log");
                     let _ = fs::create_dir_all(&backup_dir);
 
-                    let node_exe = resolve_node_executable();
+                    let node_exe = resolve_node_executable(handle);
                     let mut cmd = Command::new(&node_exe);
                     cmd.arg(&server_entry)
                         .env("NODE_ENV", "production")
@@ -109,24 +111,38 @@ fn main() {
                         cmd.current_dir(parent);
                     }
 
+                    if let Ok(out_log) = File::create(&log_path) {
+                        if let Ok(err_log) = out_log.try_clone() {
+                            cmd.stdout(Stdio::from(out_log));
+                            cmd.stderr(Stdio::from(err_log));
+                        } else {
+                            cmd.stdout(Stdio::null());
+                            cmd.stderr(Stdio::null());
+                        }
+                    } else {
+                        cmd.stdout(Stdio::null());
+                        cmd.stderr(Stdio::null());
+                    }
+
                     #[cfg(target_os = "windows")]
                     {
                         cmd.creation_flags(CREATE_NO_WINDOW);
                     }
 
+                    // Spawn asynchronously without blocking the Win32 UI thread;
+                    // the frontend polls /api/auth/status until ready.
                     if let Ok(child) = cmd.spawn() {
                         let state = app.state::<BackendProcess>();
                         if let Ok(mut guard) = state.0.lock() {
                             *guard = Some(child);
                         };
-                        wait_for_backend(3000);
                     }
                 }
             }
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("error while building Timber & Joinery ERP desktop application");
+        .expect("error while building Timber and Joinery ERP desktop application");
 
     app.run(|app_handle, event| {
         if let RunEvent::Exit = event {

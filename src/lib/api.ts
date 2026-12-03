@@ -17,13 +17,21 @@ export function getOwnerToken(): string | null {
   return memoryOwnerToken;
 }
 
+export function isTauriDesktop(): boolean {
+  if (typeof window === 'undefined') return false;
+  const proto = window.location.protocol;
+  const host = window.location.hostname;
+  return (
+    Boolean((window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__) ||
+    proto === 'tauri:' ||
+    host === 'tauri.localhost' ||
+    host.endsWith('.tauri.localhost')
+  );
+}
+
 export function resolveApiUrl(path: string): string {
-  if (typeof window !== 'undefined' && path.startsWith('/api')) {
-    const proto = window.location.protocol;
-    const host = window.location.hostname;
-    if (proto === 'tauri:' || host === 'tauri.localhost') {
-      return `http://127.0.0.1:3000${path}`;
-    }
+  if (path.startsWith('/api') && isTauriDesktop()) {
+    return `http://127.0.0.1:3000${path}`;
   }
   return path;
 }

@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:3000",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "npm run build && node scripts/prepare-tauri-runtime.mjs",
     "frontendDist": "../dist"
   },
   "app": {
@@ -34,7 +34,8 @@
     ],
     "resources": {
       "../dist/server.mjs": "server.mjs",
-      "../package.json": "package.json"
+      "../package.json": "package.json",
+      "runtime/node.exe": "node.exe"
     },
     "windows": {
       "webviewInstallMode": {

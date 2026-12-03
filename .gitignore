@@ -11,4 +11,5 @@ data/
 *.db-wal
 *.db-shm
 src-tauri/target/
+src-tauri/runtime/
 

@@ -79,7 +79,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<NavSectionId>('dashboard');
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
-  const checkAuthStatus = async (retries = 8) => {
+  const checkAuthStatus = async (retries = 25) => {
     setBootError('');
     for (let attempt = 0; attempt <= retries; attempt++) {
       try {

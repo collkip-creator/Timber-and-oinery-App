@@ -39,6 +39,10 @@ if (fs.existsSync(envExampleSrc)) {
   fs.copyFileSync(envExampleSrc, path.join(appOutDir, '.env.example'));
 }
 
+if (process.platform === 'win32') {
+  fs.copyFileSync(process.execPath, path.join(appOutDir, 'node.exe'));
+}
+
 // Silent Windows VBS launcher (starts hidden Node server + opens native WebView/Edge App Window)
 const launchVbs = `' Timber & Joinery ERP Windows Desktop Launcher
 Option Explicit
