@@ -34,6 +34,8 @@
     ],
     "resources": {
       "../dist/server.mjs": "server.mjs",
+      "../dist/index.html": "index.html",
+      "../dist/assets": "assets",
       "../package.json": "package.json",
       "runtime/node.exe": "node.exe"
     },

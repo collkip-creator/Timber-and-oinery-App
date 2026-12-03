@@ -117,9 +117,9 @@ For i = 0 To 3
 Next
 
 If browserExe <> "" Then
-  shell.Run """" & browserExe & """ --app=http://127.0.0.1:3000 --class=TimberERP", 1, False
+  shell.Run """" & browserExe & """ --app=http://localhost:3000 --class=TimberERP", 1, False
 Else
-  shell.Run "http://127.0.0.1:3000", 1, False
+  shell.Run "http://localhost:3000", 1, False
 End If
 `;
 fs.writeFileSync(path.join(outDir, 'Launch-TimberERP.vbs'), launchVbs.replace(/\r?\n/g, '\r\n'));

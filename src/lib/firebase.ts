@@ -140,6 +140,25 @@ if (typeof window !== 'undefined') {
   });
 }
 
+export function isEmbeddedIframe(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+export function getGoogleAuthFallbackUrl(isTauri: boolean, backendPort: number): string | null {
+  if (typeof window === 'undefined') return null;
+  if (isTauri) {
+    return `http://localhost:${backendPort || 3000}`;
+  }
+  if (isEmbeddedIframe()) {
+    return window.location.href;
+  }
+  return null;
+}
+
 export async function signInWithGoogleCloud(): Promise<User> {
   notifyRedirectError('');
   const provider = new GoogleAuthProvider();

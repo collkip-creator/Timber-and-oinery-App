@@ -65,6 +65,10 @@ export async function syncTauriBackendDiagnostics(): Promise<TauriBackendDiagnos
   }
 }
 
+export function getTauriBackendPort(): number {
+  return tauriBackendPort;
+}
+
 export function resolveApiUrl(path: string): string {
   if (path.startsWith('/api') && isTauriDesktop()) {
     return `http://127.0.0.1:${tauriBackendPort}${path}`;

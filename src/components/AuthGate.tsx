@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Cloud, CloudDownload, Loader2, Lock, ShieldCheck, TreePine, UserCheck } from 'lucide-react';
+import { CheckCircle2, Cloud, CloudDownload, ExternalLink, Loader2, Lock, ShieldCheck, TreePine, UserCheck } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import { apiFetch, isSafeImageDataUrl, setAuthToken } from '../lib/api.ts';
+import { apiFetch, getTauriBackendPort, isSafeImageDataUrl, isTauriDesktop, setAuthToken } from '../lib/api.ts';
 import {
   formatCloudError,
+  getGoogleAuthFallbackUrl,
+  isEmbeddedIframe,
   signInWithGoogleCloud,
   subscribeCloudAuth,
   subscribeCloudAuthError,
@@ -403,23 +405,49 @@ export function AuthGate({
                       </div>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    disabled={cloudConnecting || loading}
-                    onClick={() => void handleConnectGoogle()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-60 rounded-md text-xs font-medium text-slate-800 cursor-pointer whitespace-nowrap"
-                  >
-                    {cloudConnecting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                    <span>
-                      {cloudConnecting
-                        ? 'Connecting...'
-                        : cloudUser?.emailVerified
-                          ? 'Switch Account'
-                          : 'Connect Google'}
-                    </span>
-                  </button>
-                </div>
-              )}
+                    <button
+                      type="button"
+                      disabled={cloudConnecting || loading}
+                      onClick={() => void handleConnectGoogle()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-60 rounded-md text-xs font-medium text-slate-800 cursor-pointer whitespace-nowrap"
+                    >
+                      {cloudConnecting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      <span>
+                        {cloudConnecting
+                          ? 'Connecting...'
+                          : cloudUser?.emailVerified
+                            ? 'Switch Account'
+                            : 'Connect Google'}
+                      </span>
+                    </button>
+                  </div>
+                )}
+
+              {!useCustomUrl &&
+                !cloudUser?.emailVerified &&
+                (isEmbeddedIframe() || error.toLowerCase().includes('pop-up')) &&
+                (() => {
+                  const fallbackUrl = getGoogleAuthFallbackUrl(isTauriDesktop(), getTauriBackendPort());
+                  if (!fallbackUrl) return null;
+                  return (
+                    <div className="p-3 rounded-lg bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span>
+                        {isTauriDesktop()
+                          ? 'Desktop WebView blocked the pop-up? Connect Google via your local browser window (syncs the same database):'
+                          : 'Inside an embedded preview frame, Chrome blocks Google pop-ups. Open this app in a full browser tab to connect:'}
+                      </span>
+                      <a
+                        href={fallbackUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-medium rounded-md whitespace-nowrap"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>{isTauriDesktop() ? 'Open in Windows Browser' : 'Open in Full Tab'}</span>
+                      </a>
+                    </div>
+                  );
+                })()}
 
               {awaitingFirstAdminChoice && (
                 <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900">

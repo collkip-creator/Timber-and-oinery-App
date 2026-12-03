@@ -5,6 +5,7 @@ import {
   Copy,
   Database,
   Download,
+  ExternalLink,
   ImagePlus,
   KeyRound,
   RefreshCw,
@@ -14,9 +15,18 @@ import {
   Upload,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import { apiFetch, getAuthToken, isSafeImageDataUrl, resolveApiUrl } from '../lib/api.ts';
+import {
+  apiFetch,
+  getAuthToken,
+  getTauriBackendPort,
+  isSafeImageDataUrl,
+  isTauriDesktop,
+  resolveApiUrl,
+} from '../lib/api.ts';
 import {
   formatCloudError,
+  getGoogleAuthFallbackUrl,
+  isEmbeddedIframe,
   signInWithGoogleCloud,
   signOutGoogleCloud,
   subscribeCloudAuth,
@@ -792,6 +802,32 @@ export function AdminAndSettingsView({
                 </div>
               </div>
             )}
+
+            {!showCustomUrl &&
+              !cloudUser?.emailVerified &&
+              (isEmbeddedIframe() || error.toLowerCase().includes('pop-up')) &&
+              (() => {
+                const fallbackUrl = getGoogleAuthFallbackUrl(isTauriDesktop(), getTauriBackendPort());
+                if (!fallbackUrl) return null;
+                return (
+                  <div className="p-2.5 bg-slate-900 text-white rounded-lg flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span>
+                      {isTauriDesktop()
+                        ? 'If the desktop window blocks pop-ups, open localhost in Chrome/Edge to connect Google:'
+                        : 'Embedded preview frames block Google pop-ups. Open in a full tab to connect Google:'}
+                    </span>
+                    <a
+                      href={fallbackUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded font-medium whitespace-nowrap"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      <span>{isTauriDesktop() ? 'Open in Browser' : 'Open in Full Tab'}</span>
+                    </a>
+                  </div>
+                );
+              })()}
 
             {showCustomUrl && (
               <div>

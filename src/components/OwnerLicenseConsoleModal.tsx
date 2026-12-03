@@ -1,8 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Cloud, Copy, KeyRound, Laptop, Lock, ShieldAlert, ShieldCheck, Unlock, X } from 'lucide-react';
+import { Check, Cloud, Copy, ExternalLink, KeyRound, Laptop, Lock, ShieldAlert, ShieldCheck, Unlock, X } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import { apiFetch, getOwnerToken, setOwnerToken } from '../lib/api.ts';
-import { formatCloudError, signInWithGoogleCloud, subscribeCloudAuth } from '../lib/firebase.ts';
+import { apiFetch, getOwnerToken, getTauriBackendPort, isTauriDesktop, setOwnerToken } from '../lib/api.ts';
+import {
+  formatCloudError,
+  getGoogleAuthFallbackUrl,
+  isEmbeddedIframe,
+  signInWithGoogleCloud,
+  subscribeCloudAuth,
+} from '../lib/firebase.ts';
 import {
   fetchCloudFleetForOwner,
   publishLicenseOrgToCloud,
@@ -701,9 +707,26 @@ export function OwnerLicenseConsoleModal({
                     </button>
                   ) : (
                     <span className="text-[11px] text-emerald-700 font-medium">
-                      Cloud Sync: {cloudUser.email}
+                      Connected to {cloudUser.email}
                     </span>
                   )}
+                  {!cloudUser?.emailVerified &&
+                    (isEmbeddedIframe() || error.toLowerCase().includes('pop-up')) &&
+                    (() => {
+                      const fallbackUrl = getGoogleAuthFallbackUrl(isTauriDesktop(), getTauriBackendPort());
+                      if (!fallbackUrl) return null;
+                      return (
+                        <a
+                          href={fallbackUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-medium rounded whitespace-nowrap"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          <span>{isTauriDesktop() ? 'Open in Browser' : 'Open Full Tab'}</span>
+                        </a>
+                      );
+                    })()}
                   <span className="text-[11px] font-mono text-slate-500">
                     {centralLicenses.length} licences · {centralMachines.length} machines
                   </span>
